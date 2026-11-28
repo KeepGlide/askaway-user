@@ -52,7 +52,7 @@
 
 ## 📌 Status
 
-**Estável** (`2.4.0`). O AskAway User segue o [SemVer](https://semver.org/): a partir da `1.0.0`, uma mudança que quebre o contrato JSON da CLI ou o formato das perguntas guardadas só vem numa nova versão major. As mudanças de cada versão estão em [CHANGELOG.md](CHANGELOG.md).
+**Estável** (`3.0.0`). O AskAway User segue o [SemVer](https://semver.org/): a partir da `1.0.0`, uma mudança que quebre o contrato JSON da CLI ou o formato das perguntas guardadas só vem numa nova versão major. As mudanças de cada versão estão em [CHANGELOG.md](CHANGELOG.md).
 
 > [!WARNING]
 > A API de mods muda entre as versões do Claude Code, então um Claude Code mais novo pode mudar o painel antes de o AskAway User acompanhar ([Problemas conhecidos](#-problemas-conhecidos)).
@@ -600,7 +600,7 @@ As escolhas por trás do comportamento do AskAway User, agrupadas por área. Cad
 | O painel nunca corta um título, e desenha o título de reserva de 60 caracteres da CLI como a pergunta inteira. | Cortes de 24 e 40 caracteres | Uma pergunta cortada não dava para ler. | [beta.35](CHANGELOG.md#040-beta35---2026-10-21) |
 | O cartão de uma sessão encerrada mostra um aviso cujo Dispensar roda `prune --force`; o aviso de uma pausa danificada roda `prune --id --strict` sem `--force`. | `--force` em tudo | O clique do usuário precisa liberar uma pausa, e uma pergunta legível não pode ser apagada. | [beta.11](CHANGELOG.md#040-beta11---2026-10-18), [beta.31](CHANGELOG.md#040-beta31---2026-10-21) |
 | Cada botão mantém o identificador de clique entre as redesenhas (`hooks/held.ts`). | Um botão novo a cada desenho | O primeiro clique no desktop se perdia. | 0.3.4 |
-| O modo de captura é uma frase, `Novas perguntas: Automática`, com um botão de verbo para cada outro modo sob `Mudar para:`; os botões de modo não têm tecla de atalho. | Um controle segmentado (Rígida, Automática, Desativada) | Um controle segmentado parece um filtro da lista, mas esta configuração vale a partir de agora e não remove nada. Uma frase com botões de verbo diz o que um clique faz. Um clique muda todas as sessões de uma vez, então nenhuma letra o faz, como em **Enviar tudo**. | [Unreleased](CHANGELOG.md#unreleased) |
+| O modo de captura é uma frase, `Novas perguntas: Automática`, com um botão de verbo para cada outro modo sob `Mudar para:`; os botões de modo não têm tecla de atalho. | Um controle segmentado (Rígida, Automática, Desativada) | Um controle segmentado parece um filtro da lista, mas esta configuração vale a partir de agora e não remove nada. Uma frase com botões de verbo diz o que um clique faz. Um clique muda todas as sessões de uma vez, então nenhuma letra o faz, como em **Enviar tudo**. | [3.0.0](CHANGELOG.md#300---2026-11-28) |
 
 </details>
 
@@ -791,9 +791,9 @@ Encontrou um? [Abra uma issue](https://github.com/KeepGlide/askaway-user/issues/
 | Categoria | Testes |
 |---|---|
 | Mod (TypeScript), `plugins/askaway-user/tests/` | 653 |
-| CLI e ganchos (Python), `plugins/askaway-user/scripts/tests/` | 2223 |
+| CLI e ganchos (Python), `plugins/askaway-user/scripts/tests/` | 2272 |
 
-As contagens vêm de uma execução de `claude plugin test plugins/askaway-user` (653 passaram) e de `python3 -m pytest tests -q` em `plugins/askaway-user/scripts` (2223 passaram), ambas em 2026-11-26 sobre a mudança em que o modo de captura substitui o modo ausente.
+As contagens vêm de uma execução de `claude plugin test plugins/askaway-user` (653 passaram) e de `python3 -m pytest tests -q` em `plugins/askaway-user/scripts` (2272 passaram), ambas em 2026-11-28 sobre a árvore da versão 3.0.0.
 
 ## 🔧 Desenvolvimento
 
@@ -869,7 +869,8 @@ As mudanças de cada versão estão em [CHANGELOG.md](CHANGELOG.md), no formato 
 | 2.3.1 | 2026-11-20 | A limpeza diária sempre remove as perguntas retiradas, e o painel lê as retiradas de uma só fonte por pasta. |
 | 2.3.0 | 2026-11-20 | Uma sessão rodando `/goal` nunca é capturada: o `ask` não registra nada e o `AskUserQuestion` não é negado. Uma pergunta respondida na janela do chat sai da caixa de entrada na hora, a não ser que tenha pausa, e o `prune` a remove. A árvore do Desktop desenha uma linha contínua para as sessões derivadas. |
 | 2.4.0 | 2026-11-25 | O tipo de execução para scripts fora do Claude Code e a detecção de ambiente dele saem; uma pergunta sem sessão assume `main`, e as entradas guardadas do tipo removido continuam legíveis. |
-| Não lançada | ainda não lançada | Modo de captura: `strict`, `auto` (o padrão) ou `off` para perguntas novas, definido pelo painel ou com `/askaway mode`. O `off` não registra nada, e o diálogo nativo de perguntas passa. O modo ausente foi removido: o modo de captura é a única chave, e fora do `off` toda pergunta nativa vai para o painel. |
+| 2.4.1 | 2026-11-27 | O guarda não nega mais, como resposta digitada no shell, a execução de um script de subagente a partir de uma pasta guardada numa variável do shell. |
+| 3.0.0 | 2026-11-28 | Modo de captura: `strict`, `auto` (o padrão) ou `off` para perguntas novas, definido pelo painel ou com `/askaway mode`. O `off` não registra nada, e o diálogo nativo de perguntas passa. O modo ausente foi removido: o modo de captura é a única chave, e fora do `off` toda pergunta nativa vai para o painel. |
 
 ## 🤝 Contribuição
 

@@ -8,6 +8,8 @@ Commit hashes name the change in `git log`.
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-11-28
+
 ### Added
 - **Capture mode: one setting for new questions**: `strict`, `auto` (the default) or `off`, shared by every session on the machine. Set it from the panel's **New questions** block or with `/askaway mode strict|auto|off`; `/askaway mode` shows the current one. Switching changes no open question and removes nothing from the list.
 - **`strict` holds every session**: each new question holds its session until you answer it, whatever its risk; the risk label on the card is unchanged.
@@ -20,6 +22,11 @@ Commit hashes name the change in `git log`.
 
 ### Removed
 - **Away mode**: `/askaway away`, the `askaway.py away on|off|status` subcommand, the "away mode on" mark on the pane counter and the `away.json` file in the state folder are removed; the capture mode is the only switch. A leftover `away.json` from an older version is ignored: it is never read, written or deleted. `/askaway away` now gets the list of valid verbs.
+
+## [2.4.1] - 2026-11-27
+
+### Fixed
+- **Subagent script runs are no longer denied as answers**: the guard denied ordinary commands that run a script from a folder kept in a shell variable, such as a stage script in a temporary folder, with "an AskAway User question is answered only by the user", even with no question open, because a script path built from a variable could have been the AskAway User script. The guard now reads the script's name when it is known: a quoted variable followed by a literal path names the script at the end of that path, a variable that the command line sets once at its start to a plain path reads as that path, and a Python script fed from a heredoc is read as code. A script that may still be the AskAway User script stays denied, and so does a variable set twice, in a loop, by read or inside eval, set after a test or in a branch, or read by a child shell.
 
 ## [2.4.0] - 2026-11-25
 
@@ -1105,7 +1112,9 @@ Third gauntlet round (40 personas over betas 14 to 25): 150 findings, 64 adopted
 - The README describes the away flow and what each card carries, matches every claim to the plugin, and adds a screenshot (150ad49, 6020300).
 - SPEC.md records the 0.4.0-beta.5 live check of the pane layout (0f43a9f).
 
-[Unreleased]: https://github.com/KeepGlide/askaway-user/compare/v2.4.0...HEAD
+[Unreleased]: https://github.com/KeepGlide/askaway-user/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/KeepGlide/askaway-user/compare/v2.4.1...v3.0.0
+[2.4.1]: https://github.com/KeepGlide/askaway-user/compare/v2.4.0...v2.4.1
 [2.4.0]: https://github.com/KeepGlide/askaway-user/compare/v2.3.1...v2.4.0
 [2.3.1]: https://github.com/KeepGlide/askaway-user/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/KeepGlide/askaway-user/compare/v2.2.0...v2.3.0
