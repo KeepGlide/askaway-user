@@ -600,7 +600,7 @@ The choices behind AskAway User's behaviour, grouped by area. Each row says what
 | The pane never cuts a title, and draws the CLI's 60-character fallback as the whole question. | 24- and 40-character cuts | A cut question could not be read. | [beta.35](CHANGELOG.md#040-beta35---2026-10-21) |
 | An ended session's card shows a notice whose Dismiss runs `prune --force`; a damaged pause's notice runs `prune --id --strict` without `--force`. | `--force` everywhere | The user's press must lift a pause, and a readable question must not be deleted. | [beta.11](CHANGELOG.md#040-beta11---2026-10-18), [beta.31](CHANGELOG.md#040-beta31---2026-10-21) |
 | Every button keeps its press handle across redraws (`hooks/held.ts`). | A fresh button per draw | The first click on the desktop was dropped. | 0.3.4 |
-| The capture mode is a sentence, `New questions: Auto`, with one verb button per other mode under `Change to:`; the mode buttons have no hotkey. | A segmented control (Strict, Auto, Off) | A segmented control reads as a filter on the list, but this setting applies from now on and removes nothing. A sentence with verb buttons says what a press does. A press changes every session at once, so no letter does it, as with Submit all. | [Unreleased](CHANGELOG.md#unreleased) |
+| The capture mode is a sentence, `New questions: Auto`, with one verb button per other mode under `Change to:`; the mode buttons have no hotkey. | A segmented control (Strict, Auto, Off) | A segmented control reads as a filter on the list, but this setting applies from now on and removes nothing. A sentence with verb buttons says what a press does. A press changes every session at once, so no letter does it, as with Submit all. | [3.0.0](CHANGELOG.md#300---2026-11-28) |
 
 </details>
 
@@ -793,7 +793,7 @@ Found one? [Open an issue](https://github.com/KeepGlide/askaway-user/issues/new)
 | Mod (TypeScript), `plugins/askaway-user/tests/` | 653 |
 | CLI and hooks (Python), `plugins/askaway-user/scripts/tests/` | 2272 |
 
-The counts come from a run of `claude plugin test plugins/askaway-user` (653 passed) on 2026-11-26, on the change that makes the capture mode replace away mode, and of `python3 -m pytest tests -q` in `plugins/askaway-user/scripts` (2272 passed) on 2026-11-27, on the fix that stops denying subagent script runs as answers.
+The counts come from a run of `claude plugin test plugins/askaway-user` (653 passed) and of `python3 -m pytest tests -q` in `plugins/askaway-user/scripts` (2272 passed), both on 2026-11-28 on the 3.0.0 release tree.
 
 ## 🔧 Development
 
@@ -869,7 +869,8 @@ The changes of each version are in [CHANGELOG.md](CHANGELOG.md), in the [Keep a 
 | 2.3.1 | 2026-11-20 | The daily prune always sweeps withdrawn questions, and the pane reads withdrawals from one source per folder. |
 | 2.3.0 | 2026-11-20 | A `/goal` session is never captured: `ask` files nothing and its `AskUserQuestion` is not denied. A question answered in the chat window leaves the inbox at once unless it holds a pause, and `prune` removes it. The desktop tree draws one continuous line for the derived sessions. |
 | 2.4.0 | 2026-11-25 | The run kind for scripts outside Claude Code and its environment detection are removed; a question with no session defaults to `main`, and stored entries of the removed kind stay readable. |
-| Unreleased | not yet released | Capture mode: `strict`, `auto` (the default) or `off` for new questions, set from the panel or with `/askaway mode`. `off` files nothing and the native question dialog goes through. Away mode is removed: the capture mode is the only switch, and outside `off` every native question goes to the panel. |
+| 2.4.1 | 2026-11-27 | The guard no longer denies a subagent's script run from a folder kept in a shell variable as a shell answer. |
+| 3.0.0 | 2026-11-28 | Capture mode: `strict`, `auto` (the default) or `off` for new questions, set from the panel or with `/askaway mode`. `off` files nothing and the native question dialog goes through. Away mode is removed: the capture mode is the only switch, and outside `off` every native question goes to the panel. |
 
 ## 🤝 Contributing
 

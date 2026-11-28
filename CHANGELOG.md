@@ -8,6 +8,8 @@ Commit hashes name the change in `git log`.
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-11-28
+
 ### Added
 - **Capture mode: one setting for new questions**: `strict`, `auto` (the default) or `off`, shared by every session on the machine. Set it from the panel's **New questions** block or with `/askaway mode strict|auto|off`; `/askaway mode` shows the current one. Switching changes no open question and removes nothing from the list.
 - **`strict` holds every session**: each new question holds its session until you answer it, whatever its risk; the risk label on the card is unchanged.
@@ -1110,7 +1112,9 @@ Third gauntlet round (40 personas over betas 14 to 25): 150 findings, 64 adopted
 - The README describes the away flow and what each card carries, matches every claim to the plugin, and adds a screenshot (150ad49, 6020300).
 - SPEC.md records the 0.4.0-beta.5 live check of the pane layout (0f43a9f).
 
-[Unreleased]: https://github.com/KeepGlide/askaway-user/compare/v2.4.0...HEAD
+[Unreleased]: https://github.com/KeepGlide/askaway-user/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/KeepGlide/askaway-user/compare/v2.4.1...v3.0.0
+[2.4.1]: https://github.com/KeepGlide/askaway-user/compare/v2.4.0...v2.4.1
 [2.4.0]: https://github.com/KeepGlide/askaway-user/compare/v2.3.1...v2.4.0
 [2.3.1]: https://github.com/KeepGlide/askaway-user/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/KeepGlide/askaway-user/compare/v2.2.0...v2.3.0
