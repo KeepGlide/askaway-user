@@ -307,9 +307,13 @@ TITLE_FIELDS: Final = (("custom-title", "customTitle"), ("agent-name", "agentNam
 TITLE_FIELD_BY_TYPE: Final = dict(TITLE_FIELDS)
 TITLE_LINE: Final = re.compile(r'"(?:custom-title|agent-name|ai-title)"')
 DAY_MS: Final = 86_400_000
-DEFAULT_PRUNE_DAYS: Final = 30
+DEFAULT_PRUNE_DAYS: Final = 2
 PRUNE_DAYS_ENV: Final = "ASKAWAY_PRUNE_DAYS"
-PRUNE_DAYS_TEXT: Final = re.compile(r"[0-9]{1,6}")
+DEFAULT_KEEP_CLOSED: Final = 30  # the newest closed items the prune keeps, whatever their age
+OWED_PRUNE_DAYS: Final = 30  # the shortest window of a closed item a session still waits for (an unclaimed lapse, a subagent copy)
+KEEP_CLOSED_ENV: Final = "ASKAWAY_KEEP_CLOSED"
+PRUNE_DAYS_TEXT: Final = re.compile(r"[0-9]{1,6}")  # a whole number of days, or of closed items to keep
+ARCHIVE_FOLDER: Final = "archive"  # one <YYYY-MM>.jsonl per UTC month: the items prune removes, as rows
 UNDELIVERED_TTL_MS: Final = 7 * DAY_MS
 PRUNE_INTERVAL_S: Final = 86_400
 PRUNE_STAMP: Final = "last_prune"  # the daily cleanup's stamp file, in the state folder
@@ -2045,10 +2049,20 @@ def _settled_ts(item_id: str, status: str) -> int | None:
     return None
 
 
+def _whole_number_env(name: str, default: int) -> int:
+    """The env value when it is a whole number (1 to 6 digits, surrounding spaces ignored), else the default."""
+    text = os.environ.get(name, "").strip()
+    return int(text) if PRUNE_DAYS_TEXT.fullmatch(text) else default
+
+
 def prune_days() -> int:
-    """The retention window: ASKAWAY_PRUNE_DAYS when it is a whole number of days, else 30."""
-    text = os.environ.get(PRUNE_DAYS_ENV, "").strip()
-    return int(text) if PRUNE_DAYS_TEXT.fullmatch(text) else DEFAULT_PRUNE_DAYS
+    """The retention window: ASKAWAY_PRUNE_DAYS when it is a whole number of days, else 2."""
+    return _whole_number_env(PRUNE_DAYS_ENV, DEFAULT_PRUNE_DAYS)
+
+
+def keep_closed() -> int:
+    """The closed items the prune keeps: ASKAWAY_KEEP_CLOSED when it is a whole number, else 30."""
+    return _whole_number_env(KEEP_CLOSED_ENV, DEFAULT_KEEP_CLOSED)
 
 
 def _unreadable_answers() -> list[str]:
@@ -2075,32 +2089,96 @@ def _withdrawn_ids(entries: Sequence[Mapping[str, Any]]) -> list[str]:
     return [entry["id"] for entry in entries if _withdrawn_unpaused(entry)]
 
 
-def _remove_withdrawn(item_ids: Sequence[str]) -> list[str]:
-    """Remove each withdrawn question that still holds no pause, under the ask lock: a repeat that pauses one
-    between the listing and the removal keeps it. Returns the ids removed."""
+def _append_archive(row: Mapping[str, Any], archived_ms: int) -> None:
+    """Append the row to the archive file of its UTC month, flushed and synced. Raises OSError when it cannot be written."""
+    folder = state_home() / ARCHIVE_FOLDER
+    _make_folder(folder)
+    month = datetime.fromtimestamp(archived_ms / 1000, timezone.utc).strftime("%Y-%m")
+    path = folder / f"{month}.jsonl"
+    created = not os.path.lexists(path)
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    if created:
+        _sync_published(folder, "archive file")
+
+
+def _archive_item(item_id: str, entry: Mapping[str, Any]) -> bool:
+    """Archive one item, then remove its files. The line is written first: an item whose line cannot be written stays
+    for the next prune, and an item whose files cannot be removed is not archived. True when the item was removed."""
+    if not _removable(_present_files(item_id)):
+        return False
+    archived_ms = now_ms()
+    row = {**_item_row(entry), "delivery": read_json(item_path("d", item_id)), "archived_at": archived_ms}
+    try:
+        _append_archive(row, archived_ms)
+    except OSError:
+        return False
+    return _remove_item(item_id)
+
+
+def _archive_remove(item_ids: Sequence[str], still_due: Callable[[Mapping[str, Any]], bool]) -> list[str]:
+    """Archive and remove each item once, in order, under the ask lock. still_due re-reads the question under the lock,
+    so a repeat that pauses a withdrawn question between the listing and the removal keeps it. Returns the ids removed."""
     with _ask_lock():
         removed: list[str] = []
         for item_id in dict.fromkeys(item_ids):
             entry = read_json(item_path("q", item_id))
-            if (entry is not None and _question_matches(item_id, entry) and _withdrawn_unpaused(entry)
-                    and _remove_item(item_id)):
+            if entry is not None and _question_matches(item_id, entry) and still_due(entry) and _archive_item(item_id, entry):
                 removed.append(item_id)
         return removed
 
 
-def _closed_ids(days: int, entries: Sequence[Mapping[str, Any]]) -> list[str]:
-    """The closed items whose closing time is older than the window."""
-    cutoff = now_ms() - days * DAY_MS
-    ids: list[str] = []
+def _is_closed(entry: Mapping[str, Any]) -> bool:
+    return item_status(entry["id"])[0] in CLOSED_STATUSES
+
+
+def _remove_closed(item_ids: Sequence[str]) -> list[str]:
+    """Archive and remove each closed item that is still closed. Returns the ids removed."""
+    return _archive_remove(item_ids, _is_closed)
+
+
+def _remove_withdrawn(item_ids: Sequence[str]) -> list[str]:
+    """Archive and remove each withdrawn question that still holds no pause. Returns the ids removed."""
+    return _archive_remove(item_ids, _withdrawn_unpaused)
+
+
+def _still_owed(entry: Mapping[str, Any]) -> bool:
+    """Does a session still wait for a line of this closed item: a ttl lapse its session has not claimed yet (no d/ marker),
+    or the asking subagent's own copy (s/) not written yet?"""
+    item_id = entry["id"]
+    if read_json(item_path("d", item_id)) is None:
+        return True
+    return _subagent_asker(entry) is not None and not _subagent_copy_closed(item_id)
+
+
+def _closed_ids(days: int, keep: int, entries: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The closed items the window or the cap removes: settled before the window, or not among the newest keep closed
+    items by settled time (ties by id). A closed item whose settled time does not read is never removed. An item a session
+    still waits for (_still_owed) is outside the cap and keeps a window of at least OWED_PRUNE_DAYS, so its line is not lost."""
+    now = now_ms()
+    cutoff = now - days * DAY_MS
+    owed_cutoff = now - max(days, OWED_PRUNE_DAYS) * DAY_MS
+    settled_by_id: dict[str, int] = {}
+    owed_ids: list[str] = []
     for entry in entries:
-        status = item_status(entry["id"])[0]
-        # Only closed items: an undelivered or unexpired record is never pruned, whatever the window.
+        item_id = entry["id"]
+        status = item_status(item_id)[0]
+        # Only closed items: an undelivered or unexpired record is never pruned, whatever the window or the cap.
         if status not in CLOSED_STATUSES:
             continue
-        settled = _settled_ts(entry["id"], status)
-        if settled is not None and settled < cutoff:
-            ids.append(entry["id"])
-    return ids
+        settled = _settled_ts(item_id, status)
+        if settled is None:
+            continue
+        if _still_owed(entry):
+            if settled < owed_cutoff:
+                owed_ids.append(item_id)
+            continue
+        settled_by_id[item_id] = settled
+    newest = set(sorted(settled_by_id, key=lambda item_id: (-settled_by_id[item_id], item_id))[:keep])
+    return [*(item_id for item_id, settled in settled_by_id.items() if settled < cutoff or item_id not in newest), *owed_ids]
 
 
 def _remove_all(item_ids: Sequence[str]) -> list[str]:
@@ -2114,18 +2192,21 @@ def _would_remove(item_ids: Sequence[str]) -> list[str]:
     return [item_id for item_id in dict.fromkeys(item_ids) if _removable(_present_files(item_id))]
 
 
-def cmd_prune(days: int, dry_run: bool) -> dict[str, Any]:
+def cmd_prune(days: int, keep: int, dry_run: bool) -> dict[str, Any]:
     if days < 0:
         raise ValueError("--days must not be negative")
+    if keep < 0:
+        raise ValueError("--keep must not be negative")
     if not dry_run:
         _remove_stale_temps()
     entries, damaged = load_questions()
     # Damaged files are cleared whatever the window: the user's way out of a pause.
-    candidates = [*sorted({*damaged, *_unreadable_answers()}), *_orphan_ids(), *_closed_ids(days, entries)]
+    candidates = [*sorted({*damaged, *_unreadable_answers()}), *_orphan_ids()]
+    closed_ids = _closed_ids(days, keep, entries)
     withdrawn_ids = _withdrawn_ids(entries)
     if dry_run:
-        return {"dry_run": True, "would_remove_ids": _would_remove([*candidates, *withdrawn_ids])}
-    removed = [*_remove_all(candidates), *_remove_withdrawn(withdrawn_ids)]
+        return {"dry_run": True, "would_remove_ids": _would_remove([*candidates, *closed_ids, *withdrawn_ids])}
+    removed = [*_remove_all(candidates), *_remove_closed(closed_ids), *_remove_withdrawn(withdrawn_ids)]
     return {"removed": len(removed), "removed_ids": removed}
 
 
@@ -2225,13 +2306,18 @@ def cmd_wait(item_id: str, timeout: float) -> dict[str, Any]:
     return reply
 
 
+def _item_row(entry: Mapping[str, Any]) -> dict[str, Any]:
+    """The row of a question: its id, status, question and answer record (the archive adds the delivery)."""
+    item_id = entry["id"]
+    return {"id": item_id, "status": item_status(item_id)[0], "question": entry,
+            "answer": read_json(item_path("a", item_id))}
+
+
 def cmd_export(since: str | None, fmt: str) -> str:
     """Every question with its answer record, newest first, and a row per damaged question; questions asked before --since are left out."""
     cutoff = since_cutoff(since) if since is not None else 0
     entries, damaged = load_questions()
-    rows = [{"id": entry["id"], "status": item_status(entry["id"])[0], "question": entry,
-             "answer": read_json(item_path("a", entry["id"]))}
-            for entry in entries if entry["ts"] >= cutoff]
+    rows = [_item_row(entry) for entry in entries if entry["ts"] >= cutoff]
     rows.extend({"id": item_id, "status": STATUS_DAMAGED, "question": None, "answer": None, "damaged": True}
                 for item_id in damaged)
     return render_export(rows, fmt)
@@ -2356,7 +2442,7 @@ def _prune_command(args: argparse.Namespace) -> dict[str, Any]:
         return cmd_prune_id(args.item_id, args.force)
     if args.force:
         raise ValueError("--force needs --id")
-    return cmd_prune(args.days, args.dry_run)
+    return cmd_prune(args.days, args.keep, args.dry_run)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -2405,6 +2491,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     prune = commands.add_parser("prune")
     prune.add_argument("--days", type=int, default=prune_days())
+    prune.add_argument("--keep", type=int, default=keep_closed())
     prune.add_argument("--id", dest="item_id")
     prune.add_argument("--force", action="store_true")
     prune.add_argument("--dry-run", action="store_true")
@@ -4546,7 +4633,8 @@ def _maybe_prune() -> None:
             return
         with contextlib.suppress(OSError):
             _remove_stale_temps()
-            _remove_all(_closed_ids(prune_days(), load_questions()[0]))  # never a damaged file: the user clears those
+            entries = load_questions()[0]
+            _remove_closed(_closed_ids(prune_days(), keep_closed(), entries))  # never a damaged file: the user clears those
             _remove_all(_orphan_ids())
         with contextlib.suppress(OSError):  # its own block: a failed sweep above must not keep the withdrawn questions
             _remove_withdrawn(_withdrawn_ids(load_questions()[0]))

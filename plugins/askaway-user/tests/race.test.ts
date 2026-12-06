@@ -5,6 +5,7 @@
 // this file does not import that one, because importing a test file runs its tests again.
 import type { On } from 'claude-code'
 import { expect, mock, test, type Engine } from 'claude-code/testing'
+import { POLL_MS } from '../hooks/register'
 
 const HOME = '/test-home'
 const STATE = `${HOME}/.claude/state/askaway-user`
@@ -288,14 +289,16 @@ test('race: a draft stamped more than DRAFT_SKEW_MS past the clock is applied, a
   await $.session.start(SESSION)
   const pane = await mountPane($)
   const variantOf = async (key: string): Promise<unknown> => (await pane.find({ type: 'Button', key }))?.props.variant
-  // The fake clock starts at 0. Another window stamped the draft 10 s beyond the allowance: this window applies it at once,
-  // and its stamp is pulled back to the clock (5 s), not kept at the far-ahead value.
-  files.set(DRAFT, JSON.stringify({ ts: DRAFT_SKEW_MS + 10_000, picks: { [QUESTION]: { key: 'B' } } }))
-  await clock.advance(5000)
+  // The fake clock starts at 0 and the first poll reads it at POLL_MS. Another window stamped the draft 10 s beyond the
+  // allowance measured from that poll: this window applies it at once, and its stamp is pulled back to the clock (POLL_MS),
+  // not kept at the far-ahead value.
+  files.set(DRAFT, JSON.stringify({ ts: POLL_MS + DRAFT_SKEW_MS + 10_000, picks: { [QUESTION]: { key: 'B' } } }))
+  await clock.advance(POLL_MS)
   expect(await variantOf(`opt-${QUESTION}-B`)).toBe('primary')
-  // A later draft stamped at 10 s is past the pulled-back stamp, so it is applied; it would be ignored under the old stamp.
-  files.set(DRAFT, JSON.stringify({ ts: 10_000, picks: { [QUESTION]: { key: 'A' } } }))
-  await clock.advance(5000)
+  // A later draft stamped 5 s after the first poll is past the pulled-back stamp, so it is applied; it would be ignored
+  // under the far-ahead stamp.
+  files.set(DRAFT, JSON.stringify({ ts: POLL_MS + 5_000, picks: { [QUESTION]: { key: 'A' } } }))
+  await clock.advance(POLL_MS)
   expect(await variantOf(`opt-${QUESTION}-A`)).toBe('primary')
   expect(writes).toEqual([])
   await pane.unmount()
@@ -309,7 +312,7 @@ test('race: a failed listing of the question folder keeps the board, so Submit a
   const pane = await mountPane($)
   await pane.press({ key: `opt-${QUESTION}-B` })
   holds.failListOf = `${STATE}/q`
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   // The poll's listing of q/ failed once (the hold is spent); the question stays on the board.
   expect(holds.failListOf).toBeUndefined()
   await pane.press({ key: 'submit-all' })
@@ -328,11 +331,11 @@ test('race: a torn delivery marker counts as absent: the answer shows no deliver
   const { clock } = stubHost(on, files)
   await $.session.start(SESSION)
   const pane = await mountPane($)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await pane.find({ type: 'Text', text: /read by the session|lida pela sessão/ })).toBeUndefined()
   // The control: a whole marker shows the delivery, so the search above sees the History line when it is there.
   files.set(path('d', QUESTION), `${JSON.stringify({ id: QUESTION, session: OTHER_SESSION, ts: 950 })}\n`)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await pane.find({ type: 'Text', text: /read by the session|lida pela sessão/ })).toBeDefined()
   await pane.unmount()
 })
@@ -349,8 +352,8 @@ test('race: a tick that comes while a poll is still writing starts no second pol
   const attemptsBefore = draftAttempts.length
   const landing = gate()
   holds.draftWrite = landing.promise
-  await clock.advance(5000) // poll 1 retries the pending pick; its write is held in flight
-  await clock.advance(5000) // tick 2 comes while poll 1 is still in flight
+  await clock.advance(POLL_MS) // poll 1 retries the pending pick; its write is held in flight
+  await clock.advance(POLL_MS) // tick 2 comes while poll 1 is still in flight
   await clock.settle()
   expect(draftAttempts.length - attemptsBefore).toBe(1)
   landing.open()
@@ -368,7 +371,7 @@ test('race: 200 open questions on the board: a poll reads all of them and applie
   const { reads, clock } = stubHost(on, files)
   await $.session.start(SESSION)
   const pane = await mountPane($)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   // The board holds all 200: every question file was read, and the first card shows the pick the draft holds for it.
   expect(new Set(reads.filter(file => file.startsWith(`${STATE}/q/`)))).toEqual(new Set(ids.map(id => path('q', id))))
   expect((await pane.find({ type: 'Button', key: `opt-${ids[0]}-B` }))?.props.variant).toBe('primary')
@@ -391,7 +394,7 @@ test('race: a no-space write of draft.json keeps the previous file and the pick,
   // The pick stays on screen while its write is pending.
   expect((await pane.find({ type: 'Button', key: `opt-${QUESTION}-B` }))?.props.variant).toBe('primary')
   holds.draftFull = false
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(drafts).toHaveLength(1)
   expect(picksOf(drafts[0])).toEqual({ [QUESTION]: { key: 'B' } })
   await pane.unmount()
@@ -423,7 +426,7 @@ test('race: a pick made while another draft.json write is in flight is not lost:
   await firstPick
   expect(locks.has(DRAFT_LOCK)).toBe(false)
   // The next poll retries the second pick, which then reads the first pick's draft and writes both.
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(picksOf(drafts.at(-1))).toEqual({ [QUESTION]: { key: 'B' }, [OTHER_QUESTION]: { key: 'A' } })
   expect(Object.keys(picksOf(drafts.at(-1)))).toHaveLength(2)
   await pane.unmount()
@@ -491,7 +494,7 @@ test('race: a draft.lock left by a crashed window is removed once stale, and the
   await pane.press({ key: `opt-${QUESTION}-B` })
   expect(drafts).toEqual([])
   expect(locks.has(DRAFT_LOCK)).toBe(false)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(picksOf(drafts.at(-1))).toEqual({ [QUESTION]: { key: 'B' } })
   await pane.unmount()
 })
@@ -511,7 +514,7 @@ test('race: the draft temp file a crashed window left is swept with its stale lo
   await pane.press({ key: `opt-${QUESTION}-B` })
   expect(files.has(staleTemp)).toBe(false)
   expect(sweeps).toEqual([['find', STATE, '-maxdepth', '1', '-name', '.draft.json.*.tmp', '-mmin', '+1', '-delete']])
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(picksOf(drafts.at(-1))).toEqual({ [QUESTION]: { key: 'B' } })
   await pane.unmount()
 })
@@ -525,7 +528,7 @@ test('race: a draft.lock 59 seconds old is still fresh: the pick waits, and no l
   await $.session.start(SESSION)
   const pane = await mountPane($)
   await pane.press({ key: `opt-${QUESTION}-B` })
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(drafts).toEqual([])
   expect(locks.has(DRAFT_LOCK)).toBe(true)
   expect(sweeps).toEqual([])
@@ -541,7 +544,7 @@ test('race: a draft.lock 90 seconds old is still held under -mmin +1 (GNU model)
   await $.session.start(SESSION)
   const pane = await mountPane($)
   await pane.press({ key: `opt-${QUESTION}-B` })
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(drafts).toEqual([])
   expect(locks.has(DRAFT_LOCK)).toBe(true)
   expect(sweeps).toEqual([])
@@ -581,7 +584,7 @@ test('race: a CLI marker that lands between the pane\'s read and its link is kep
   }
   await $.session.start(SESSION)
   const pane = await mountPane($)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   // The pane's link fails over the CLI's marker, so no line is handed and the CLI's marker stands.
   expect(submits).toEqual([])
   // The link is the no-clobber `ln temp marker` (Gauntlet 5 review R4): a `-f` would have replaced the CLI's marker.

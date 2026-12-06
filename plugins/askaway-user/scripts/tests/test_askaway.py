@@ -35,6 +35,8 @@ def home(tmp_path, monkeypatch):
     state = tmp_path / "inbox"
     monkeypatch.setenv("ASKAWAY_HOME", str(state))
     monkeypatch.setenv("ASKAWAY_WHO", WHO)
+    monkeypatch.delenv("ASKAWAY_PRUNE_DAYS", raising=False)  # the real 2-day default
+    monkeypatch.delenv("ASKAWAY_KEEP_CLOSED", raising=False)
     monkeypatch.setenv("ASKAWAY_DESKTOP_SESSIONS", str(tmp_path / "desktop"))
     monkeypatch.setenv("ASKAWAY_PROJECTS", str(tmp_path / "projects"))
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
@@ -2242,9 +2244,9 @@ def test_prune_counts_an_expired_item_from_its_answer_not_its_question(home, clo
 
 # ---- retention window --------------------------------------------------
 
-def test_prune_days_defaults_to_30_without_the_env_var(monkeypatch):
+def test_prune_days_defaults_to_2_without_the_env_var(monkeypatch):
     monkeypatch.delenv("ASKAWAY_PRUNE_DAYS", raising=False)
-    assert askaway.prune_days() == 30
+    assert askaway.prune_days() == 2
 
 
 @pytest.mark.parametrize("value", ["0", "7", " 90 "])
@@ -2254,9 +2256,9 @@ def test_prune_days_reads_a_whole_number_from_the_env_var(value, monkeypatch):
 
 
 @pytest.mark.parametrize("value", ["", "-1", "1.5", "abc", "7d", "1000000", "٧"])
-def test_prune_days_falls_back_to_30_on_an_invalid_value(value, monkeypatch):
+def test_prune_days_falls_back_to_2_on_an_invalid_value(value, monkeypatch):
     monkeypatch.setenv("ASKAWAY_PRUNE_DAYS", value)
-    assert askaway.prune_days() == 30
+    assert askaway.prune_days() == 2
 
 
 def test_env_var_sets_the_default_window_of_the_prune_command(home, clock, capsys, monkeypatch):
@@ -2315,10 +2317,196 @@ def test_zero_day_window_never_prunes_an_undelivered_or_unexpired_item(home, clo
     assert cli(capsys, "prune") == {"removed": 0, "removed_ids": []}
     assert (home / "q" / f"{open_item}.json").exists()
     assert (home / "a" / f"{answered}.json").exists()
-    clock["ms"] = base + 8 * DAY_MS
+    clock["ms"] = base + 8 * DAY_MS  # expired, but its lapse line is still owed to its session: the 30-day floor holds it
+    assert cli(capsys, "prune") == {"removed": 0, "removed_ids": []}
+    assert (home / "a" / f"{answered}.json").exists()
+    clock["ms"] = base + 31 * DAY_MS
     assert cli(capsys, "prune") == {"removed": 1, "removed_ids": [answered]}
     assert (home / "q" / f"{open_item}.json").exists()
     assert not (home / "q" / f"{answered}.json").exists()
+
+
+# ---- closed-item cap and the archive -----------------------------------
+
+PRUNE_BASE_MS = 1_000_000_000_000
+
+
+def delivered_items(capsys, monkeypatch, clock: dict, count: int, start: int = PRUNE_BASE_MS) -> list[str]:
+    """Answered and delivered items, one minute apart in settled time from start, oldest first."""
+    items = []
+    for number in range(count):
+        clock["ms"] = start + number * 60_000
+        item = ask_item(capsys, title=f"item {number}")
+        cli(capsys, "answer", item, "A")
+        run_hook(capsys, monkeypatch, "deliver", deliver_event())
+        items.append(item)
+    return items
+
+
+def archive_rows(home: Path, ms: int) -> list[dict]:
+    """The rows of the archive file of the month that holds the UTC time ms."""
+    month = datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m")
+    path = home / "archive" / f"{month}.jsonl"
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+@pytest.mark.parametrize("value", ["0", "1", " 45 "])
+def test_keep_closed_reads_a_whole_number_from_the_env_var(value, monkeypatch):
+    monkeypatch.setenv("ASKAWAY_KEEP_CLOSED", value)
+    assert askaway.keep_closed() == int(value)
+
+
+@pytest.mark.parametrize("value", ["", "-1", "1.5", "abc", "30x", "1000000"])
+def test_keep_closed_falls_back_to_30_on_an_invalid_value(value, monkeypatch):
+    monkeypatch.setenv("ASKAWAY_KEEP_CLOSED", value)
+    assert askaway.keep_closed() == 30
+
+
+def test_keep_closed_defaults_to_30_without_the_env_var(monkeypatch):
+    monkeypatch.delenv("ASKAWAY_KEEP_CLOSED", raising=False)
+    assert askaway.keep_closed() == askaway.DEFAULT_KEEP_CLOSED == 30
+
+
+def test_the_default_window_of_2_days_removes_a_delivered_item_after_2_days(home, clock, capsys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    monkeypatch.delenv("ASKAWAY_PRUNE_DAYS", raising=False)
+    items = delivered_items(capsys, monkeypatch, clock, 1)
+    clock["ms"] = PRUNE_BASE_MS + 1 * DAY_MS
+    assert cli(capsys, "prune") == {"removed": 0, "removed_ids": []}
+    clock["ms"] = PRUNE_BASE_MS + 3 * DAY_MS
+    assert cli(capsys, "prune") == {"removed": 1, "removed_ids": items}
+
+
+def test_prune_keeps_the_newest_30_closed_items_and_removes_the_rest(home, clock, capsys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    items = delivered_items(capsys, monkeypatch, clock, 32)
+    clock["ms"] = PRUNE_BASE_MS + 40 * 60_000  # every item is inside the window: only the cap can remove one
+    result = cli(capsys, "prune", "--days", "999")
+    assert result["removed"] == 2
+    assert sorted(result["removed_ids"]) == sorted(items[:2])
+    assert all((home / "q" / f"{item}.json").exists() for item in items[2:])
+
+
+def test_the_cap_never_counts_or_removes_an_open_or_undelivered_item(home, clock, capsys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    items = delivered_items(capsys, monkeypatch, clock, 30)
+    clock["ms"] = PRUNE_BASE_MS + 40 * 60_000
+    open_item = ask_item(capsys, title="still open")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "other-session")  # asked by another session: no deliver of SESSION reads it
+    answered = ask_item(capsys, title="answered, not delivered")
+    cli(capsys, "answer", answered, "A")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    assert cli(capsys, "prune", "--days", "999") == {"removed": 0, "removed_ids": []}
+    assert (home / "q" / f"{open_item}.json").exists()
+    assert (home / "a" / f"{answered}.json").exists()
+    late = delivered_items(capsys, monkeypatch, clock, 1, start=PRUNE_BASE_MS + 40 * 60_000)[0]  # newest: the oldest goes
+    assert cli(capsys, "prune", "--days", "999") == {"removed": 1, "removed_ids": [items[0]]}
+    assert (home / "d" / f"{late}.json").exists()
+
+
+def test_env_var_sets_the_closed_item_cap_of_the_prune_command(home, clock, capsys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    monkeypatch.setenv("ASKAWAY_KEEP_CLOSED", "1")
+    items = delivered_items(capsys, monkeypatch, clock, 3)
+    clock["ms"] = PRUNE_BASE_MS + 10 * 60_000
+    assert sorted(cli(capsys, "prune", "--days", "999")["removed_ids"]) == sorted(items[:2])
+
+
+def test_keep_flag_overrides_the_env_var_of_the_prune_command(home, clock, capsys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    items = delivered_items(capsys, monkeypatch, clock, 3)
+    clock["ms"] = PRUNE_BASE_MS + 10 * 60_000
+    assert cli(capsys, "prune", "--days", "999", "--keep", "2") == {"removed": 1, "removed_ids": [items[0]]}
+
+
+def test_an_unclaimed_ttl_lapse_outlives_the_2_day_window_and_the_cap_until_30_days(home, clock, capsys, monkeypatch):
+    # The asking session has not run since its answer lapsed: no d/ marker yet, so its lapse line is still owed.
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "asking-session")
+    clock["ms"] = PRUNE_BASE_MS
+    lapsed = ask_item(capsys, title="answered, never read")
+    cli(capsys, "answer", lapsed, "A")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    clock["ms"] = PRUNE_BASE_MS + 10 * DAY_MS  # past the 7-day TTL and the 2-day window
+    assert cli(capsys, "status", lapsed)["status"] == "expired"
+    assert cli(capsys, "prune", "--keep", "0") == {"removed": 0, "removed_ids": []}
+    assert (home / "a" / f"{lapsed}.json").exists()
+    clock["ms"] = PRUNE_BASE_MS + 31 * DAY_MS
+    assert cli(capsys, "prune") == {"removed": 1, "removed_ids": [lapsed]}
+
+
+def test_a_negative_keep_is_a_usage_error(home, capsys):
+    assert "error" in usage_error(capsys, "prune", "--keep", "-1")
+
+
+def test_prune_archives_each_removed_closed_item_before_removing_it(home, clock, capsys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    (item,) = delivered_items(capsys, monkeypatch, clock, 1)
+    question, answer, delivery = (stored(home, folder, item) for folder in ("q", "a", "d"))
+    clock["ms"] = PRUNE_BASE_MS + 10 * DAY_MS
+    assert cli(capsys, "prune", "--days", "2") == {"removed": 1, "removed_ids": [item]}
+    assert archive_rows(home, clock["ms"]) == [{"id": item, "status": "delivered", "question": question,
+                                                "answer": answer, "delivery": delivery,
+                                                "archived_at": clock["ms"]}]
+    assert not (home / "q" / f"{item}.json").exists()
+
+
+def test_prune_archives_a_withdrawn_question_with_no_delivery_or_answer(home, clock, capsys, monkeypatch):
+    item = ask_from(capsys, monkeypatch, SESSION)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    cli(capsys, "withdraw", "--id", item)
+    question = stored(home, "q", item)
+    assert cli(capsys, "prune", "--days", "0") == {"removed": 1, "removed_ids": [item]}
+    (row,) = archive_rows(home, clock["ms"])
+    assert (row["id"], row["status"], row["question"], row["answer"], row["delivery"]) == (
+        item, "open", question, None, None)
+
+
+def test_an_item_whose_archive_line_cannot_be_written_stays_for_the_next_prune(home, clock, capsys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    (item,) = delivered_items(capsys, monkeypatch, clock, 1)
+    (home / "archive").write_text("a file where the archive folder goes\n", encoding="utf-8")
+    clock["ms"] = PRUNE_BASE_MS + 10 * DAY_MS
+    assert cli(capsys, "prune", "--days", "2") == {"removed": 0, "removed_ids": []}
+    assert (home / "q" / f"{item}.json").exists()
+    assert (home / "d" / f"{item}.json").exists()
+    (home / "archive").unlink()
+    assert cli(capsys, "prune", "--days", "2") == {"removed": 1, "removed_ids": [item]}
+    assert [row["id"] for row in archive_rows(home, clock["ms"])] == [item]
+
+
+def test_prune_dry_run_writes_no_archive_line(home, clock, capsys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    items = delivered_items(capsys, monkeypatch, clock, 1)
+    clock["ms"] = PRUNE_BASE_MS + 10 * DAY_MS
+    assert cli(capsys, "prune", "--days", "2", "--dry-run") == {"dry_run": True, "would_remove_ids": items}
+    assert not (home / "archive").exists()
+
+
+def test_list_and_export_never_read_the_archive_folder(home, clock, capsys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    (archived,) = delivered_items(capsys, monkeypatch, clock, 1)
+    clock["ms"] = PRUNE_BASE_MS + 10 * DAY_MS
+    cli(capsys, "prune", "--days", "2")
+    open_item = ask_item(capsys, title="open")
+    assert [row["id"] for row in cli(capsys, "list")["items"]] == [open_item]
+    assert [row["id"] for row in json.loads(run_text(capsys, "export"))] == [open_item]
+    assert archived not in run_text(capsys, "export")
+
+
+def test_the_daily_prune_archives_a_closed_item_it_removes(home, clock, capsys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    monkeypatch.delenv("ASKAWAY_PRUNE_DAYS", raising=False)
+    (old_done,) = delivered_items(capsys, monkeypatch, clock, 1)
+    clock["ms"] = PRUNE_BASE_MS + 10 * DAY_MS
+    marker = home / "last_prune"
+    marker.write_text("", encoding="utf-8")
+    stale = time.time() - 2 * 86_400
+    os.utime(marker, (stale, stale))
+    pending = ask_item(capsys, title="pending")
+    cli(capsys, "answer", pending, "A")
+    run_hook(capsys, monkeypatch, "deliver", deliver_event())
+    assert not (home / "q" / f"{old_done}.json").exists()
+    assert [row["id"] for row in archive_rows(home, clock["ms"])] == [old_done]
 
 
 # ---- robustness and CLI shape -----------------------------------
@@ -4690,7 +4878,7 @@ def test_prune_removes_its_candidates_under_the_ask_lock(home, monkeypatch):
     monkeypatch.setattr(askaway, "_ask_lock", lock_spy)
     monkeypatch.setattr(askaway, "_remove_item", remove_spy)
     monkeypatch.setattr(askaway, "_orphan_ids", lambda: ["q-1-abcdef", "q-2-abcdef"])
-    assert askaway.cmd_prune(30, False) == {"removed": 2, "removed_ids": ["q-1-abcdef", "q-2-abcdef"]}
+    assert askaway.cmd_prune(30, 30, False) == {"removed": 2, "removed_ids": ["q-1-abcdef", "q-2-abcdef"]}
     assert removed_under_lock == [True, True]
 
 

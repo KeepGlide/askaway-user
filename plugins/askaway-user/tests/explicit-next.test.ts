@@ -1,6 +1,6 @@
 import type { On } from 'claude-code'
 import { expect, mock, test, type Engine } from 'claude-code/testing'
-import { resetDesktopConfigCache } from '../hooks/register'
+import { POLL_MS, resetDesktopConfigCache } from '../hooks/register'
 
 // The card's explicit Next behaviour: a pick records the answer and keeps the card on its question, the nav labels read the
 // answer first, Keep in the Other field picks its text, and the last card's Next opens the review (or Submit all, for one
@@ -374,17 +374,17 @@ test('a question of the review group that leaves closes the review; a question t
   expect(await textsOf(pane)).toContain(COPY.en.review)
   // q-l2 is answered elsewhere: one question is left, the card is drawn, and the poll closes the review.
   files.delete(path('q', 'q-l2-bbbbbb'))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await textsOf(pane)).toContain('Title q-l1-aaaaaa')
   expect(await textsOf(pane)).not.toContain(COPY.en.review)
   // q-l2 comes back, so the group is the set the review was opened for again: the card still shows, not the review.
   files.set(path('q', 'q-l2-bbbbbb'), question('q-l2-bbbbbb', 2000))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await textsOf(pane)).not.toContain(COPY.en.review)
   expect(await textsOf(pane)).toContain('Title q-l1-aaaaaa')
   // A new question arrives later in the group: the card, not the review.
   files.set(path('q', 'q-l3-cccccc'), question('q-l3-cccccc', 3000))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await textsOf(pane)).not.toContain(COPY.en.review)
   expect(await textsOf(pane)).toContain('Title q-l1-aaaaaa')
   await pane.unmount()
@@ -398,7 +398,7 @@ test('a new question that arrives in the group of an open review closes it: the 
   await openReviewOf(pane, clock)
   expect(await textsOf(pane)).toContain(COPY.en.review)
   files.set(path('q', 'q-l3-cccccc'), question('q-l3-cccccc', 3000))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await textsOf(pane)).not.toContain(COPY.en.review)
   // The step stays on q-l2, the question on screen, which is now the middle of three.
   expect(await textsOf(pane)).toContain('Title q-l2-bbbbbb')
