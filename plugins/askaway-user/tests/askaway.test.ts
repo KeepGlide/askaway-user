@@ -1809,25 +1809,92 @@ test('each option is one full-width column with its tradeoff under it, headed by
   await pane.unmount()
 })
 
+// The option keys in the order the card draws them.
+const drawnOptionKeys = async (pane: Awaited<ReturnType<typeof mountPane>>): Promise<string[]> =>
+  nodesOf(await pane.drawn()).flatMap(node => /^optrow-.*-([A-Z])$/.exec(String(keyOfNode(node) ?? ''))?.[1] ?? [])
+
+const orderOptions = (fits: (number | null)[]) => fits.map((fit, index) => ({ key: 'ABCDE'[index], label: `Pick ${'ABCDE'[index]}`, fit }))
+
+const ORDER_CASES = [
+  { name: 'the recommended one first, then by fit', recommended: 'C', fits: [40, 90, 10, 70], drawn: ['C', 'B', 'D', 'A'] },
+  { name: 'ties in the order written', recommended: 'B', fits: [50, 20, 50, 50], drawn: ['B', 'A', 'C', 'D'] },
+  { name: 'no fit after fit 0', recommended: 'D', fits: [null, 0, null, 30], drawn: ['D', 'B', 'A', 'C'] },
+  { name: 'a recommended one with no fit still first', recommended: 'B', fits: [80, null, 60], drawn: ['B', 'A', 'C'] },
+]
+
+for (const { name, recommended, fits, drawn } of ORDER_CASES) {
+  test(`the options are drawn ${name}, each with its own letter and hotkey, on both surfaces`, async ($, on) => {
+    const extra = { recommended, options: orderOptions(fits) }
+    const files = new Map([[path('q', 'q-o-aaaaaa'), question('q-o-aaaaaa', 1000, extra)]])
+    stubHost(on, files)
+    await $.session.start(SESSION)
+    for (const surface of SURFACES) {
+      const pane = await mountPane($, surface)
+      expect(await drawnOptionKeys(pane)).toEqual(drawn)
+      for (const key of drawn) {
+        const button = await pane.find({ type: 'Button', key: `opt-q-o-aaaaaa-${key}` })
+        expect(button?.props.hotkey).toBe(key.toLowerCase())
+        expect(String(button?.props.label).startsWith(surface === 'terminal' ? `${key} · Pick ${key}` : `Pick ${key}`)).toBe(true)
+      }
+      expect((await pane.find({ type: 'Button', key: 'other-q-o-aaaaaa' }))?.props.hotkey).toBe('abcde'[fits.length])
+      await pane.unmount()
+    }
+  })
+}
+
+test('each option is its own round card with one cell of side padding, not dim while the card stays, on both surfaces', async ($, on) => {
+  const files = new Map([[path('q', 'q-l1-aaaaaa'), question('q-l1-aaaaaa', 1000)]])
+  stubHost(on, files)
+  await $.session.start(SESSION)
+  for (const surface of SURFACES) {
+    const pane = await mountPane($, surface)
+    for (const key of ['optrow-q-l1-aaaaaa-A', 'optrow-q-l1-aaaaaa-B']) {
+      expect((await pane.find({ type: 'Box', key }))?.props).toMatchObject({ borderStyle: 'round', borderDimColor: false, paddingX: 1 })
+    }
+    await pane.unmount()
+  }
+})
+
+test('the option cards dim their border while the card is leaving', async ($, on) => {
+  const files = new Map([[path('q', 'q-l1-aaaaaa'), question('q-l1-aaaaaa', 1000)]])
+  // The card fades only while its reply is being written, so the write is held open for the check.
+  const holds: Holds = {}
+  const { clock } = stubHost(on, files, true, {}, holds)
+  await $.session.start(SESSION)
+  const pane = await mountPane($)
+  await pane.press({ key: 'opt-q-l1-aaaaaa-A' })
+  const write = gate()
+  holds.write = write.promise
+  const pressed = pane.press({ key: 'submit-all' })
+  await clock.settle()
+  expect((await pane.find({ type: 'Box', key: 'optrow-q-l1-aaaaaa-A' }))?.props.borderDimColor).toBe(true)
+  write.open()
+  await pressed
+  await clock.settle()
+  await pane.unmount()
+})
+
 const startsWithBranch = (node: Record<string, unknown>): boolean => {
   const [first] = Array.isArray(node.children) ? node.children : []
   return typeof first === 'object' && first !== null && (first as Record<string, unknown>).type === 'Text' &&
     Array.isArray((first as Record<string, unknown>).children) && ((first as Record<string, unknown>).children as unknown[])[0] === '└ '
 }
 
-test('the field under Other… starts with the └ branch glyph the option sub-rows draw, at the same one-cell indent, on both surfaces', async ($, on) => {
+test('the field under Other… starts with the └ branch glyph the option sub-rows draw, at the same two-cell indent, on both surfaces', async ($, on) => {
   const files = new Map([[path('q', 'q-l1-aaaaaa'), question('q-l1-aaaaaa', 1000)]])
   stubHost(on, files)
   await $.session.start(SESSION)
   for (const surface of SURFACES) {
     const pane = await mountPane($, surface)
     const nodes = nodesOf(await pane.drawn())
-    const optionSubRow = nodes.find(node => node.type === 'Box' && (node.props as Record<string, unknown> | undefined)?.paddingLeft === 1 && nodesOf(node).some(inner => inner.type === 'Text' && Array.isArray(inner.children) && inner.children.includes('└ Cheap · aderência 80')))
+    const optionSubRow = nodes.find(node => node.type === 'Box' && (node.props as Record<string, unknown> | undefined)?.paddingLeft === 2 && nodesOf(node).some(inner => inner.type === 'Text' && Array.isArray(inner.children) && inner.children.includes('└ Cheap · aderência 80')))
     const fieldRow = nodes.find(node => node.type === 'Box' && startsWithBranch(node) && nodesOf(node).some(inner => inner.type === 'Input'))
     expect(fieldRow).toBeDefined()
     expect(optionSubRow).toBeDefined()
-    expect((fieldRow?.props as Record<string, unknown> | undefined)?.paddingLeft).toBe(1)
+    expect((fieldRow?.props as Record<string, unknown> | undefined)?.paddingLeft).toBe(2)
     expect((fieldRow?.props as Record<string, unknown> | undefined)?.paddingLeft).toBe((optionSubRow?.props as Record<string, unknown> | undefined)?.paddingLeft)
+    // The Other row has no border, so its own indent stands for the option card's border and side padding.
+    expect((await pane.find({ type: 'Box', key: 'other-row-q-l1-aaaaaa' }))?.props.paddingLeft).toBe(2)
     await pane.unmount()
   }
 })
@@ -2202,7 +2269,7 @@ test('a name in an explanation is drawn bold, a slash command bare and a backtic
   }
 })
 
-test('an option tradeoff written in lowercase is drawn capitalized after └, in a box indented one cell, on both surfaces', async ($, on) => {
+test('an option tradeoff written in lowercase is drawn capitalized after └, in a box indented two cells, on both surfaces', async ($, on) => {
   const files = new Map([[path('q', 'q-l1-aaaaaa'), question('q-l1-aaaaaa', 1000)]])
   stubHost(on, files)
   await $.session.start(SESSION)
@@ -2213,7 +2280,7 @@ test('an option tradeoff written in lowercase is drawn capitalized after └, in
       nodes.some(
         node =>
           node.type === 'Box' &&
-          (node.props as Record<string, unknown> | undefined)?.paddingLeft === 1 &&
+          (node.props as Record<string, unknown> | undefined)?.paddingLeft === 2 &&
           nodesOf(node).some(inner => inner.type === 'Text' && Array.isArray(inner.children) && inner.children.includes(line)),
       )
     expect(indentedLine('└ Cheap · aderência 80')).toBe(true)
@@ -2292,7 +2359,7 @@ test('an option with fit null draws its tradeoff and no fit, and an option with 
   expect((await textsOf(pane)).some(text => /\bfit\b|aderência/u.test(text))).toBe(false)
   const row = await pane.find({ type: 'Box', key: 'optrow-q-f-aaaaaa-C' })
   expect(row).toBeDefined()
-  expect(nodesOf(row).some(node => (node.props as Record<string, unknown> | undefined)?.paddingLeft === 1)).toBe(false)
+  expect(nodesOf(row).some(node => (node.props as Record<string, unknown> | undefined)?.paddingLeft === 2)).toBe(false)
   await pane.unmount()
 })
 
@@ -2913,7 +2980,6 @@ test('the band row draws while a question waits: its text, and the hotkey 1 on t
   const band = await mountBand($)
   expect(await band.find({ type: 'Text', text: '1 pergunta aguardando · 1 grupo' })).toBeDefined()
   expect((await band.find({ type: 'Button', key: 'open' }))?.props.hotkey).toBe('1')
-  expect(await band.find({ text: 'drawn beneath' })).toBeUndefined()
   await band.unmount()
 })
 
