@@ -3229,6 +3229,9 @@ UNUSABLE_PYTHONS = {
     "a program that prints nothing": "exit 0",
     "a program that prints something else": "echo hello",
     "a program that names itself and fails": 'echo "$0"; exit 1',
+    "a program that names a file that is not there": "echo /nonexistent/python3.12",
+    "a program that names a folder": "echo /tmp",
+    "a program that prints a NUL byte": "printf '/bin/sh\\000'",
     "an older Python": 'if [ "$1" = -I ]; then echo; else echo older; fi',
 }
 
@@ -3250,10 +3253,10 @@ def test_a_newer_python_that_cannot_start_gives_way_to_the_next_one(home, tmp_pa
 
 
 def test_script_on_an_older_python_reports_the_version_when_no_name_runs_a_newer_one(home, tmp_path):
-    for folder, body in zip("abcde", UNUSABLE_PYTHONS.values(), strict=True):
-        _program(tmp_path / folder, "python3.12", body)
+    for name, body in enumerate(UNUSABLE_PYTHONS.values()):
+        _program(tmp_path / str(name), "python3.12", body)
     only_here = f"access = os.access; os.access = lambda path, mode: path.startswith({str(tmp_path)!r}) and access(path, mode); "
-    path = ":".join(str(tmp_path / folder) for folder in "abcde")
+    path = ":".join(str(tmp_path / str(name)) for name in range(len(UNUSABLE_PYTHONS)))
     _assert_one_version_error(_run_as_older_python(["ask"], env={"PATH": path}, setup=only_here))
 
 

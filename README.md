@@ -794,9 +794,9 @@ Found one? [Open an issue](https://github.com/KeepGlide/askaway-user/issues/new)
 | Category | Tests |
 |---|---|
 | Mod (TypeScript), `plugins/askaway-user/tests/` | 659 |
-| CLI and hooks (Python), `plugins/askaway-user/scripts/tests/` | 2347 |
+| CLI and hooks (Python), `plugins/askaway-user/scripts/tests/` | 2350 |
 
-The counts are the tests of `claude plugin test plugins/askaway-user` (659 passed) and the tests collected by `python3 -m pytest tests --collect-only -q` in `plugins/askaway-user/scripts` (2347; the run passed 2346 and skipped 1), both on 2026-12-24 on the 3.2.0 release tree, on an Intel Mac.
+The counts are the tests of `claude plugin test plugins/askaway-user` (659 passed) and the tests collected by `python3 -m pytest tests --collect-only -q` in `plugins/askaway-user/scripts` (2350; the run passed 2349 and skipped 1), both on 2026-12-24 on the 3.2.0 release tree, on an Intel Mac.
 
 ## 🔧 Development
 

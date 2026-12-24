@@ -17,21 +17,26 @@ NEWER_PYTHON_FOLDERS = ("/usr/bin", "/opt/homebrew/bin", "/usr/local/bin", "~/.l
 NEWER_PYTHON_PROBE = "import sys; print(sys.executable if sys.version_info >= (3, 12) else '')"
 
 
+def _runnable(path):
+    return os.path.isabs(path) and os.path.isfile(path) and os.access(path, os.X_OK)
+
+
 def _newer_python():
     """The program behind the first of these names that runs Python 3.12 or newer, or None. It is asked first, since a
     restart cannot come back: a version manager's shim starts and then fails when no version is chosen. A relative PATH
-    entry is skipped: it would run a file of the project the session is in."""
+    entry is skipped: it would run a file of the project the session is in. No time limit: a slow Python skipped here
+    would leave the guard off without a word, while a hook that takes too long is a denied call."""
     import subprocess  # here, so that only a restart pays for it before the version check
     folders = os.environ.get("PATH", "").split(os.pathsep) + [os.path.expanduser(folder) for folder in NEWER_PYTHON_FOLDERS]
-    for path in [os.path.join(folder, name) for folder in folders if os.path.isabs(folder) for name in NEWER_PYTHON_NAMES]:
-        if os.path.isfile(path) and os.access(path, os.X_OK):
+    for path in [os.path.join(folder, name) for folder in folders for name in NEWER_PYTHON_NAMES]:
+        if _runnable(path):
             try:
                 probe = subprocess.run([path, "-I", "-S", "-c", NEWER_PYTHON_PROBE], stdin=subprocess.DEVNULL, check=True,
-                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2)
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             except (OSError, subprocess.SubprocessError):
                 continue
             program = os.fsdecode(probe.stdout).strip()
-            if os.path.isabs(program):
+            if _runnable(program):
                 return program
     return None
 
