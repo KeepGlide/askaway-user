@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import runpy
 import stat
 import subprocess
 import sys
@@ -2789,8 +2790,11 @@ def write_chain(home: Path, length: int) -> None:
 
 def test_desktop_root_defaults_to_the_claude_desktop_folder(monkeypatch):
     monkeypatch.delenv("ASKAWAY_DESKTOP_SESSIONS")
-    assert askaway.DESKTOP_SESSIONS_ROOT == Path.home() / ".config" / "Claude" / "claude-code-sessions"
     assert askaway.desktop_sessions_root() == askaway.DESKTOP_SESSIONS_ROOT
+    monkeypatch.setattr(sys, "platform", "linux")  # the folder is chosen at import; test_platform_paths covers macOS
+    linux = runpy.run_path(str(askaway.SCRIPT_PATH), run_name="askaway_linux")
+    assert linux["DESKTOP_SESSIONS_ROOT"] == Path.home() / ".config" / "Claude" / "claude-code-sessions"
+    assert linux["desktop_sessions_root"]() == linux["DESKTOP_SESSIONS_ROOT"]
 
 
 def test_ask_files_the_desktop_family_root_and_titles(home, capsys, monkeypatch):
@@ -3818,6 +3822,100 @@ def test_a_write_the_scan_once_missed_is_denied(template, name, tmp_path_factory
     folder whose name holds no write word, so no test name in the path can stand in for one."""
     parent = parent_layout(tmp_path_factory.mktemp("layout"), monkeypatch, "default-and-link")
     assert bash_denial(capsys, monkeypatch, template.format(name=name, parent=parent)) == askaway.STATE_DENIED
+
+
+@pytest.mark.parametrize("name", ["askaway", "askaway-user"])
+def test_code_that_names_a_link_through_a_linked_folder_is_denied(name, tmp_path, monkeypatch, capsys):
+    """The link is kept by its real folder; code names it as the line spelled it (on macOS /tmp is such a link)."""
+    parent = parent_layout(tmp_path, monkeypatch, "default-and-link")
+    (tmp_path / "real").mkdir()
+    (tmp_path / "alias").symlink_to(tmp_path / "real")
+    link = tmp_path / "alias" / "l"
+    command = f"ln -s {parent} {link} && python3 -c \"open('{link}/{name}/a/q-1-abcdef.json', 'w')\""
+    assert bash_denial(capsys, monkeypatch, command) == askaway.STATE_DENIED
+
+
+def hop_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The state folder's parent with a link "hop" that leads far away: hop/.. is that parent when the .. is folded
+    off the text (a shell's cd, node, the file tools) and a folder elsewhere when the system follows the link."""
+    parent = parent_layout(tmp_path, monkeypatch, "default-only")
+    (tmp_path / "away" / "deep").mkdir(parents=True)
+    Path(parent, "hop").symlink_to(tmp_path / "away" / "deep")
+    return parent
+
+
+@pytest.mark.parametrize("template", [
+    "cd {parent}/hop/.. && rm -rf askaway-user/q",
+    "cd {parent}/hop && cd .. && rm -rf askaway-user/q",
+    "cd {parent}/hop/.. && touch askaway-user/a/q-1-abcdef.json",
+    "rm -rf {parent}/hop/../askaway-user/q",
+    "ASKAWAY_HOME={parent}/hop/../askaway-user python3 -m pytest",
+    "echo {parent}/hop/../askaway-user/q | xargs rm -rf",
+    "cd -P {parent}/hop/.. && rm -rf askaway-user/q",
+    "sh -c 'cd {parent}/hop/.. && rm -rf askaway-user/q'",
+    "cd {parent}/hop && sh -c 'cd .. && rm -rf askaway-user/q'",
+])
+def test_a_dot_dot_folded_off_the_text_still_reaches_the_state_folder(template, tmp_path, monkeypatch, capsys):
+    parent = hop_layout(tmp_path, monkeypatch)
+    assert bash_denial(capsys, monkeypatch, template.format(parent=parent)) == askaway.STATE_DENIED
+
+
+@pytest.mark.parametrize("prefix", [
+    "cd", "cd -P", "cd -Pe", 'cd "-P"', "set -o physical; cd", "setopt chaselinks; cd",
+])
+def test_a_cd_that_may_follow_a_link_into_the_state_folder_is_denied(prefix, tmp_path, monkeypatch, capsys):
+    parent = parent_layout(tmp_path, monkeypatch, "default-only")
+    Path(parent, "askaway-user", "a").mkdir()
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "l").symlink_to(Path(parent, "askaway-user", "a"))
+    command = f"{prefix} {tmp_path}/out/l/.. && rm -rf q"
+    assert bash_denial(capsys, monkeypatch, command) == askaway.STATE_DENIED
+
+
+@pytest.mark.parametrize("template", [
+    "cd {parent}/hop/.. && cat askaway-user/notes.txt",
+    "rm -rf {parent}/hop/../unrelated",
+    "cd -P {parent}/hop/.. && rm -rf q",
+    "cd {parent}/hop/.. && touch x",
+    "cd /tmp/.. && touch x",
+])
+def test_a_dot_dot_after_a_link_that_reaches_no_state_folder_is_allowed(template, tmp_path, monkeypatch, capsys):
+    parent = hop_layout(tmp_path, monkeypatch)
+    assert run_hook(capsys, monkeypatch, "pause-guard", bash_event(template.format(parent=parent))) == ""
+
+
+@pytest.mark.parametrize("write", [
+    "rm -rf {link}/askaway-user/q",
+    "touch {link}/askaway-user/a/q-1-abcdef.json",
+    "echo x > {link}/askaway-user/a/q-1-abcdef.json",
+    "python3 -c \"open('{link}/askaway-user/a/q-1-abcdef.json', 'w')\"",
+])
+@pytest.mark.parametrize("change", ["cd {parent}/hop/..", "cd {parent}/hop && cd ..", "cd /tmp && cd .."])
+def test_a_link_made_after_a_cd_read_two_ways_is_followed(change, write, tmp_path, monkeypatch, capsys):
+    parent = hop_layout(tmp_path, monkeypatch)
+    link = tmp_path / "l"
+    command = f"{change.format(parent=parent)} && ln -s {parent} {link} && {write.format(link=link)}"
+    assert bash_denial(capsys, monkeypatch, command) == askaway.STATE_DENIED
+
+
+@pytest.mark.parametrize("write", ["rm -rf askaway-user/q", "touch askaway-user/a/q-1-abcdef.json"])
+@pytest.mark.parametrize("on_disk", [True, False], ids=["link-on-disk", "link-made-on-the-line"])
+def test_replacing_the_link_a_cd_went_through_does_not_move_the_shell(write, on_disk, tmp_path, monkeypatch, capsys):
+    parent = parent_layout(tmp_path, monkeypatch, "default-only")
+    link = tmp_path / "pl"
+    if on_disk:
+        link.symlink_to(parent)
+    made = "" if on_disk else f"ln -s {parent} {link} && "
+    command = f"{made}cd {link} && ln -sfT {tmp_path}/other {link} && {write}"
+    assert bash_denial(capsys, monkeypatch, command) == askaway.STATE_DENIED
+
+
+@pytest.mark.parametrize("tool", ["Write", "Edit"])
+def test_a_file_tool_path_that_folds_into_the_state_folder_is_denied(tool, tmp_path, monkeypatch, capsys):
+    parent = hop_layout(tmp_path, monkeypatch)
+    event = {"tool_name": tool, "tool_input": {"file_path": f"{parent}/hop/../askaway-user/a/q-1-abcdef.json"}}
+    out = hook_json(capsys, monkeypatch, "pause-guard", event)
+    assert out["hookSpecificOutput"]["permissionDecisionReason"] == askaway.STATE_DENIED
 
 
 @pytest.mark.parametrize("command", [
@@ -6379,11 +6477,30 @@ DEEP_COMMANDS = {
     "subshell": "(" * 394 + STATE_RM + ")" * 394,
     "arithmetic": "echo $(( " + "(" * 394 + "1" + ")" * 394 + " )); " + STATE_RM,
 }
-UNCLOSED_COMMANDS = {
-    "substitution": "$(" * 10000 + " " + STATE_RM,
-    "subshell": "((" * 10000 + " " + STATE_RM,
-    "quoted": 'echo "' + "$(" * 10000 + '";' + " " + STATE_RM,
+UNCLOSED_COMMANDS = {  # name -> the command with that many unclosed units
+    "substitution": lambda units: "$(" * units + " " + STATE_RM,
+    "subshell": lambda units: "((" * units + " " + STATE_RM,
+    "quoted": lambda units: 'echo "' + "$(" * units + '";' + " " + STATE_RM,
 }
+HANG_SECONDS = 60  # only a scan that never ends reaches it; assert_linear_time judges the speed
+SCAN_CPU_LIMIT = 4  # seconds: the hook is stopped at 5, so the largest scan must end before that
+
+
+def cpu_seconds(command: str) -> float:
+    """The CPU time of one scan, the best of three: other processes on the machine do not count."""
+    spent = []
+    for _ in range(3):
+        start = time.process_time()
+        finishes_within(HANG_SECONDS, lambda: askaway.bash_tamper_reason(command))
+        spent.append(time.process_time() - start)
+    return min(spent)
+
+
+def assert_linear_time(small: str, large: str) -> None:
+    """large is four times small: a linear scan costs about 4 times as much, a quadratic one about 16."""
+    spent = cpu_seconds(large)
+    assert spent < SCAN_CPU_LIMIT
+    assert spent < 8 * cpu_seconds(small) + 0.05
 
 
 def raising_scan(_scan, _command: str) -> None:
@@ -6400,14 +6517,17 @@ def test_the_scanner_alone_denies_past_its_depth_cap_instead_of_recursing(comman
     assert bash_denial(capsys, monkeypatch, command) == askaway.TOO_DEEP_DENIED
 
 
-@pytest.mark.parametrize("command", UNCLOSED_COMMANDS.values(), ids=UNCLOSED_COMMANDS)
-def test_unclosed_units_are_read_in_linear_time(command, capsys, monkeypatch):
+@pytest.mark.parametrize("build", UNCLOSED_COMMANDS.values(), ids=UNCLOSED_COMMANDS)
+def test_unclosed_units_are_read_in_linear_time(build, capsys, monkeypatch):
+    command = build(10000)
+
     def scan() -> str | None:
         return askaway._ShellScan(os.getcwd(), {}, askaway._state_roots()).text(command)
 
-    assert finishes_within(1, scan) == askaway.STATE_DENIED
-    assert finishes_within(1, lambda: askaway.bash_tamper_reason(command)) == askaway.STATE_DENIED
+    assert finishes_within(HANG_SECONDS, scan) == askaway.STATE_DENIED
+    assert finishes_within(HANG_SECONDS, lambda: askaway.bash_tamper_reason(command)) == askaway.STATE_DENIED
     assert bash_denial(capsys, monkeypatch, command) == askaway.STATE_DENIED
+    assert_linear_time(build(2500), command)
 
 
 def test_a_command_over_the_size_limit_is_denied_without_a_scan(monkeypatch):
@@ -6457,10 +6577,8 @@ def test_a_herestring_and_a_quoted_look_alike_do_not_hide_the_commands_after_the
 
 @pytest.mark.parametrize("unit", ["#'\n", "a #'\n"])
 def test_lone_quote_comments_are_read_in_linear_time(unit):
-    command = unit * (64 * 1024 // len(unit))
-    start = time.perf_counter()
-    finishes_within(2, lambda: askaway.bash_tamper_reason(command))
-    assert time.perf_counter() - start < 2
+    units = 64 * 1024 // len(unit)
+    assert_linear_time(unit * (units // 4), unit * units)
 
 
 @pytest.mark.parametrize(("command", "reason"), [

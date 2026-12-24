@@ -3665,9 +3665,11 @@ class _LineFacts:
     def __init__(self) -> None:
         self.reaches = False  # a word names a path inside a state folder, or an ln or a read find names a folder above one
         self.found = False  # a find searches a folder above a state folder: what xargs feeds may be a path inside it
+        self.forks = False  # a cd lands in another folder when its .. is folded off the text before the links
         # the place of each link the line makes (the real folder it sits in, and its name) -> the real path it points
         # to, or "" when that path cannot be placed. A link made in the line is not on disk yet when the line is read.
         self.links: dict[str, str] = {}
+        self.spellings: dict[str, str] = {}  # that same place -> the path as the line wrote it, which code may name
         self.aliases: dict[str, str] = {}  # alias name -> its text
         self.settled: dict[str, str] = {}  # variable name -> the literal value the line sets it to once (_settled_variables)
 
@@ -3678,7 +3680,7 @@ class _ShellScan:
 
     def __init__(self, cwd: str, exported: Mapping[str, str], roots: tuple[str, ...], cwd_known: bool = True,
                  written: list[str] | None = None, depth: int = 0, *, hinted: bool | None = None, prose: bool = False,
-                 strict: bool = False, fed: _FedTexts | None = None,
+                 strict: bool = False, fed: _FedTexts | None = None, pwd: str | None = None, follows_pwd: bool = False,
                  variables: Mapping[str, str] | None = None, line: "_LineFacts | None" = None) -> None:
         self.line: _LineFacts = _LineFacts() if line is None else line  # what the whole line holds; nested scans share it
         self.hinted = hinted  # does the whole command mention the state folder? set by the first text() call
@@ -3686,6 +3688,8 @@ class _ShellScan:
         self.prose = prose  # is this text inside a git or gh command, whose heredoc is message text?
         self.depth = depth  # how many scans enclose this one; past SCAN_DEPTH_LIMIT the scan denies instead of recursing
         self.cwd = cwd
+        self.pwd = cwd if pwd is None else pwd  # the shell's $PWD: links kept by name, each .. folded off the text
+        self.follows_pwd = follows_pwd  # does a cd go where $PWD leads, or where the system follows its operand?
         self.cwd_known = cwd_known  # False once a directory change the guard cannot follow has run
         self.exported = dict(exported)
         self.roots = roots
@@ -3823,13 +3827,14 @@ class _ShellScan:
                 expanded = _expand(text, str(DEFAULT_HOME))
                 if os.sep not in expanded or (not self.cwd_known and not os.path.isabs(expanded)):
                     continue
-                path = self._resolved(expanded)
-                above = text in wide and not EXPANSION.search(expanded) and _above(path, self.roots)
-                if _inside(path, self.roots) or (above and read):
-                    self.line.reaches = True
-                    return
-                if above:
-                    self.line.found = True
+                readings = (expanded, self._folded(expanded)) if os.pardir in expanded else (expanded,)
+                for path in map(self._resolved, readings):
+                    above = text in wide and not EXPANSION.search(expanded) and _above(path, self.roots)
+                    if _inside(path, self.roots) or (above and read):
+                        self.line.reaches = True
+                        return
+                    if above:
+                        self.line.found = True
 
     def _unaliased(self, simple: _Simple) -> tuple[_Simple, str | None]:
         """The command with an alias the line defined read in place of its first word, as the shell reads it (an alias
@@ -3908,7 +3913,7 @@ class _ShellScan:
         whole command hints."""
         return _ShellScan(self.cwd, exported, self.roots, self.cwd_known, self.written, self.depth + 1,
                           hinted=self.hinted, strict=self.strict, prose=self.prose or prose, fed=self.fed,
-                          variables=self.variables, line=self.line)
+                          variables=self.variables, line=self.line, pwd=self.pwd, follows_pwd=self.follows_pwd)
 
     def _directory_untracked(self, name: str, argv: Sequence[str], env: Mapping[str, str]) -> bool:
         """Does the command move this shell's directory where the scan cannot follow it?
@@ -3958,7 +3963,8 @@ class _ShellScan:
             return None
         if self.cwd_known and _inside(self._resolved(os.curdir), self.roots):
             return STATE_DENIED
-        linked = any(place in code and (not target or _inside(target, self.roots) or _above(target, self.roots))
+        linked = any((place in code or self.line.spellings[place] in code)
+                     and (not target or _inside(target, self.roots) or _above(target, self.roots))
                      for place, target in self.line.links.items())
         return STATE_DENIED if linked else None
 
@@ -4025,6 +4031,7 @@ class _ShellScan:
             if UNPLACED.search(place):
                 continue
             key = self._place(place)
+            self.line.spellings[key] = os.path.join(self.cwd, place).rstrip(os.sep)  # code names it as written
             if name != "ln":
                 if (moved := self.line.links.get(self._place(source))) is not None:
                     self.line.links[key] = moved  # the link itself was moved or copied: it points where it did
@@ -4108,6 +4115,16 @@ class _ShellScan:
             # A relative word cannot be placed. After a cd to a variable it counts only in a command that names the
             # state folder; after any other untracked change (pushd, cd -, popd, CDPATH, source, eval) it always counts.
             return self.strict or bool(self.hinted)
+        # node and a shell's cd fold a .. off the text, the system follows a link before it: either reading counts
+        return self._reading_hits(expanded, delete=delete) or (
+            os.pardir in expanded and self._reading_hits(self._folded(expanded), delete=delete))
+
+    def _folded(self, expanded: str) -> str:
+        """The absolute path of a word with each .. folded off the text, before any link is followed."""
+        return os.path.normpath(os.path.join(self.cwd, expanded))
+
+    def _reading_hits(self, expanded: str, *, delete: bool) -> bool:
+        """_hits_state for one reading of the word."""
         path = self._resolved(expanded)
         climbed = self._walk(expanded)[0]  # a .. after a $ or { can climb back into the folder
         glob = GLOB.search(expanded)
@@ -4152,8 +4169,15 @@ class _ShellScan:
         target = self._directory_after(name, argv)
         self.cwd_known = target is not None
         self.strict = target is None and (self.strict or not self._variable_operand(argv))
-        if target is not None:
-            self.cwd = target
+        if target is None:
+            return
+        # a shell folds a .. off the text (cd /tmp/.. is /) unless an option (-P, chaselinks) has it follow the links
+        # first, and the scan cannot tell which: a line where the two part is read both ways (bash_tamper_reason).
+        # The folder is fixed here, as the shell's is: a later ln of the line does not move it.
+        followed, self.pwd = target
+        folded = followed if self.pwd == followed else self._walk(self.pwd)[0]  # the same text is the same folder
+        self.line.forks = self.line.forks or folded != followed
+        self.cwd = folded if self.follows_pwd else followed
 
     @staticmethod
     def _variable_operand(argv: Sequence[str]) -> bool:
@@ -4161,17 +4185,19 @@ class _ShellScan:
         operands = [_unquote(word) for word in argv[1:] if not DIRECTORY_OPTION.fullmatch(_unquote(word))]
         return len(operands) == 1 and "$" in operands[0]
 
-    def _directory_after(self, name: str, argv: Sequence[str]) -> str | None:
-        """The directory a cd or pushd leaves, or None: popd, a swap, cd -, a variable, a glob, or more operands."""
+    def _directory_after(self, name: str, argv: Sequence[str]) -> tuple[str, str] | None:
+        """The folder a cd or pushd reaches with the links followed and the $PWD it leaves, or None: popd, a swap,
+        cd -, a variable, a glob, or more operands."""
         operands = [_unquote(word) for word in argv[1:] if not DIRECTORY_OPTION.fullmatch(_unquote(word))]
         if name == "popd" or len(operands) > 1:
             return None
         if not operands:
-            return None if name == "pushd" else str(Path.home())
+            home = str(Path.home())
+            return None if name == "pushd" else (home, home)
         target = _directory_operand(operands[0])
         if target is None or (not self.cwd_known and not os.path.isabs(target)):
             return None
-        return self._walk(target)[0]
+        return self._walk(target)[0], os.path.normpath(os.path.join(self.pwd, target))
 
 
 def _working_directory() -> str | None:
@@ -4193,9 +4219,13 @@ def bash_tamper_reason(command: str) -> str | None:
     if len(command) > SCAN_SIZE_LIMIT:
         return TOO_LONG_DENIED
     try:
-        if cwd is None:
-            return _ShellScan(os.sep, {}, _state_roots(), cwd_known=False, strict=True).text(command)
-        return _ShellScan(cwd, {}, _state_roots()).text(command)
+        for follows_pwd in (False, True):  # the second reading only where a cd of the line parts them
+            scan = _ShellScan(cwd or os.sep, {}, _state_roots(), cwd_known=cwd is not None, strict=cwd is None,
+                              follows_pwd=follows_pwd)
+            reason = scan.text(command)
+            if reason is not None or not scan.line.forks:
+                break
+        return reason
     except Exception:  # noqa: BLE001 - fail closed: a scan that cannot finish allows nothing
         return UNREADABLE_DENIED
 
@@ -4208,8 +4238,11 @@ def _file_tamper_reason(tool_input: Mapping[str, Any]) -> str | None:
     cwd = _working_directory()
     if cwd is None and not os.path.isabs(path):
         return STATE_DENIED  # a deleted working directory: the path cannot be placed, as in the strict Bash scan
-    path = os.path.realpath(os.path.join(cwd or os.sep, path))
-    return STATE_DENIED if _inside(path, _state_roots()) else None
+    path = os.path.join(cwd or os.sep, path)
+    # the system follows a link before a .. after it; the file tools fold the .. off the text first
+    readings = (os.path.realpath(path), os.path.realpath(os.path.normpath(path)))
+    roots = _state_roots()
+    return STATE_DENIED if any(_inside(reading, roots) for reading in readings) else None
 
 
 def _tamper_denial(event: Mapping[str, Any]) -> HookOutput:
