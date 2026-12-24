@@ -3180,20 +3180,104 @@ def test_inbox_head_separates_its_words_with_spaces_or_tabs_only(command, is_all
 
 # ---- interpreter guard and deliver cost ---------------------------------
 
-def test_script_parses_with_python_3_10_grammar():
-    ast.parse(SCRIPT.read_text(encoding="utf-8"), feature_version=(3, 10))
+def test_script_parses_with_python_3_9_grammar():
+    ast.parse(SCRIPT.read_text(encoding="utf-8"), feature_version=(3, 9))
 
 
-@pytest.mark.parametrize("verb", [["status", "x"], ["ask"], ["prune"], ["hook", "deliver"]])
-def test_script_on_an_older_python_prints_one_json_error_to_stderr_and_exits_zero(verb, home):
-    probe = ("import runpy, sys; sys.version_info = (3, 11, 0, 'final', 0); "
-             f"sys.argv = ['askaway.py', *{verb!r}]; runpy.run_path({str(SCRIPT)!r}, run_name='__main__')")
-    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True,
-                          timeout=20, check=False)
+def _run_as_older_python(argv, *, env=None, stdin="", setup=""):
+    """Run the script as Python 3.11 would: the version is patched before its first line."""
+    probe = (f"import os, runpy, sys; sys.version_info = (3, 11, 0, 'final', 0); {setup}"
+             f"sys.argv = ['askaway.py', *{argv!r}]; runpy.run_path({str(SCRIPT)!r}, run_name='__main__')")
+    return subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=20, check=False,
+                          input=stdin, env={**os.environ, **(env or {})})
+
+
+def _python_named(folder, name, body):
+    folder.mkdir(exist_ok=True)
+    path = folder / name
+    path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def _assert_one_version_error(proc):
     assert proc.returncode == 0
     assert proc.stdout == ""
     lines = proc.stderr.splitlines()
     assert len(lines) == 1 and "3.12" in json.loads(lines[0])["error"]
+
+
+@pytest.mark.parametrize("verb", [["status", "x"], ["ask"], ["prune"], ["hook", "deliver"]])
+def test_script_on_an_older_python_with_no_newer_one_prints_one_json_error_to_stderr_and_exits_zero(verb, home):
+    _assert_one_version_error(_run_as_older_python(verb, setup="os.access = lambda *_: False; "))
+
+
+def test_script_on_an_older_python_restarts_on_the_newer_one_with_its_arguments_and_stdin(home, tmp_path):
+    _python_named(tmp_path / "bin", "python3.12", 'printf "%s\\n" "$@"; /bin/cat')
+    proc = _run_as_older_python(["ask", "--json", "a b"], env={"PATH": str(tmp_path / "bin")}, stdin="the event")
+    assert proc.stdout.splitlines() == [str(SCRIPT), "ask", "--json", "a b", "the event"]
+    assert proc.stderr == ""
+
+
+def test_a_newer_python_that_cannot_start_gives_way_to_the_next_one(home, tmp_path):
+    broken = _python_named(tmp_path / "broken", "python3.12", "")
+    broken.write_bytes(b"\x00 not a program")
+    _python_named(tmp_path / "good", "python3.12", "echo good")
+    proc = _run_as_older_python(["ask"], env={"PATH": f"{tmp_path / 'broken'}:{tmp_path / 'good'}"})
+    assert proc.stdout.splitlines() == ["good"]
+    assert proc.stderr == ""
+
+
+def _older_python_named_newer(folder, setup=""):
+    probe = (f"import os, runpy, sys; sys.version_info = (3, 11, 0, 'final', 0); {setup}sys.argv = ['askaway.py', 'ask']; "
+             f"runpy.run_path({str(SCRIPT)!r}, run_name='__main__')")
+    return _python_named(folder, "python3.12", f"echo older\nexec {sys.executable} -c \"{probe}\"")
+
+
+def test_a_newer_python_name_that_is_an_older_python_gives_way_to_the_next_one(home, tmp_path):
+    _older_python_named_newer(tmp_path / "older")
+    _python_named(tmp_path / "good", "python3.12", "echo good")
+    proc = _run_as_older_python(["ask"], env={"PATH": f"{tmp_path / 'older'}:{tmp_path / 'good'}"})
+    assert proc.stdout.splitlines() == ["older", "good"]
+    assert proc.stderr == ""
+
+
+def test_newer_python_names_that_are_all_older_pythons_are_each_tried_once_and_then_reported(home, tmp_path):
+    only_here = f"access = os.access; os.access = lambda path, mode: path.startswith({str(tmp_path)!r}) and access(path, mode); "
+    for folder in ("one", "two"):
+        _older_python_named_newer(tmp_path / folder, setup=only_here)
+    proc = _run_as_older_python(["ask"], env={"PATH": f"{tmp_path / 'one'}:{tmp_path / 'two'}"}, setup=only_here)
+    assert proc.returncode == 0
+    assert proc.stdout.splitlines() == ["older", "older"]
+    assert len(proc.stderr.splitlines()) == 1 and "3.12" in proc.stderr
+
+
+def test_a_relative_path_entry_never_supplies_the_newer_python(home, tmp_path):
+    _python_named(tmp_path / "bin", "python3.12", "echo planted")
+    proc = _run_as_older_python(["ask"], env={"PATH": "bin:"}, setup=(
+        f"os.chdir({str(tmp_path)!r}); isfile = os.path.isfile; "
+        "os.path.isfile = lambda path: path.startswith('bin') and isfile(path); "))
+    _assert_one_version_error(proc)
+
+
+def test_the_restart_mark_does_not_reach_the_processes_the_script_starts(home):
+    probe = (f"import os, runpy, sys; sys.argv = ['askaway.py', '--help']\n"
+             f"try: runpy.run_path({str(SCRIPT)!r}, run_name='__main__')\n"
+             "except SystemExit: print('ASKAWAY_RERUN' in os.environ)")
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=20, check=False,
+                          env={**os.environ, "ASKAWAY_RERUN": "1"})
+    assert proc.stdout.splitlines()[-1] == "False"
+
+
+@pytest.mark.skipif(not os.access("/usr/bin/python3", os.X_OK) or subprocess.run(
+    ["/usr/bin/python3", "-c", "import sys; sys.exit(sys.version_info >= (3, 12))"], check=False).returncode != 0,
+    reason="needs a system python3 older than 3.12, as macOS has")
+def test_the_guard_denies_a_shell_answer_when_the_system_python_is_older(home):
+    event = {"session_id": "s1", "cwd": "/tmp", "tool_name": "Bash",
+             "tool_input": {"command": "python3 askaway.py answer q-1-abcdef A"}}
+    proc = subprocess.run(["/usr/bin/python3", str(SCRIPT), "hook", "pause-guard"], input=json.dumps(event),
+                          capture_output=True, text=True, timeout=20, check=False)
+    assert json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 def test_deliver_scans_the_projects_folders_once_for_fifty_answers_of_other_sessions(

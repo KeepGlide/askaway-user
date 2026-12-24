@@ -12,9 +12,31 @@ Hook modes fail open: any error exits 0 with no output, except the pause guard, 
 import os
 import sys
 
+NEWER_PYTHON_NAMES = ("python3.12", "python3.13", "python3.14")
+NEWER_PYTHON_FOLDERS = ("/usr/bin", "/opt/homebrew/bin", "/usr/local/bin", "~/.local/bin")  # after PATH: an app's PATH may hold none
+RERUN_MARK = "ASKAWAY_RERUN"  # how many of them were tried, so a python3.12 that is really an older Python cannot loop
+
+
+def _newer_pythons():
+    """Each Python 3.12 or newer on PATH and in the usual folders, by its name. A relative PATH entry is skipped: it
+    would run a file of the project the session is in."""
+    folders = os.environ.get("PATH", "").split(os.pathsep) + [os.path.expanduser(folder) for folder in NEWER_PYTHON_FOLDERS]
+    paths = [os.path.join(folder, name) for name in NEWER_PYTHON_NAMES for folder in folders if os.path.isabs(folder)]
+    return [path for path in paths if os.path.isfile(path) and os.access(path, os.X_OK)]
+
+
 if sys.version_info < (3, 12):  # runs before any statement that could fail on an older Python
+    # macOS: python3 is Apple's 3.9. The hooks, the pane and the CLI all call python3
+    tried = os.environ.get(RERUN_MARK, "0")
+    for count, newer in enumerate(_newer_pythons() if __name__ == "__main__" and tried.isdigit() else [], 1):
+        if count > int(tried):
+            try:
+                os.execve(newer, [newer, os.path.abspath(__file__)] + sys.argv[1:], dict(os.environ, **{RERUN_MARK: str(count)}))
+            except OSError:
+                pass
     print('{"error": "askaway needs Python 3.12 or newer"}', file=sys.stderr)
     sys.exit(0)
+os.environ.pop(RERUN_MARK, None)
 
 
 def _json_names(folder: str) -> set[str]:
