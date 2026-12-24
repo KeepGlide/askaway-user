@@ -198,7 +198,7 @@ Step by step:
 
 | Platform | Status | Notes |
 |---|---|---|
-| Linux | ✅ | Tested with Claude Code 2.1.296 and Python 3.12.3. The shell steps of the install spec were checked here only. |
+| Linux | ✅ | Tested with Claude Code 2.1.296 and Python 3.12.3. The shell steps of the install spec were checked here only, except step 1, also checked on macOS. |
 | macOS | ⚠️ | Both suites passed on an Intel Mac on 2026-12-24; the panel was not checked by eye there. Apple's `python3` is older than 3.12, so install Python 3.12, 3.13 or 3.14 too. The Claude Desktop session folder is `~/Library/Application Support/Claude/claude-code-sessions`. |
 | Windows | ❌ | Not tested. The code has no Windows path for the Claude Desktop session folder (`DESKTOP_SESSIONS_ROOT` and `desktop_sessions_root`, `scripts/askaway.py`). |
 
@@ -248,7 +248,7 @@ Ground rules:
 
 | # | Step | Run | Expect |
 |---|---|---|---|
-| 1 | Check for `python3` and a Python 3.12 or newer | `command -v python3 && (for p in python3 python3.12 python3.13 python3.14; do "$p" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null && exit 0; done; exit 1)` | Exit 0. Any other exit means `python3` is missing, or no Python 3.12 or newer is on `PATH`; unless `python3.12`, `python3.13` or `python3.14` is in `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin` or `~/.local/bin`, stop and report it. |
+| 1 | Check for `python3` and a Python 3.12 or newer | `command -v python3 && (for python in python3 python3.12 python3.13 python3.14; do "$python" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null && exit 0; done; exit 1)` | Exit 0. Any other exit means `python3` is missing, or no Python 3.12 or newer is on `PATH`; unless `python3.12`, `python3.13` or `python3.14` is in `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin` or `~/.local/bin`, stop and report it. |
 | 2 | Check Claude Code | `claude --version` | Prints a version and `(Claude Code)`; exit 0. |
 | 3 | 🧑 Add the marketplace | `claude plugin marketplace add KeepGlide/claude-plugins` | Exit 0; `claude plugin marketplace list` shows `keepglide`. |
 | 4 | 🧑 Install the plugin | `claude plugin install askaway-user@keepglide` | Exit 0; `claude plugin list` shows `askaway-user@keepglide`. |

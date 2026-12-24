@@ -198,7 +198,7 @@ Passo a passo:
 
 | Plataforma | Status | Observações |
 |---|---|---|
-| Linux | ✅ | Testado com o Claude Code 2.1.296 e o Python 3.12.3. Os passos de shell da spec de instalação foram verificados só aqui. |
+| Linux | ✅ | Testado com o Claude Code 2.1.296 e o Python 3.12.3. Os passos de shell da spec de instalação foram verificados só aqui, exceto o passo 1, também verificado no macOS. |
 | macOS | ⚠️ | As duas suítes passaram num Mac Intel em 2026-12-24; o painel não foi conferido visualmente lá. O `python3` da Apple é anterior ao 3.12, então instale também o Python 3.12, 3.13 ou 3.14. A pasta de sessões do Claude Desktop é `~/Library/Application Support/Claude/claude-code-sessions`. |
 | Windows | ❌ | Não testado. O código não tem caminho para Windows na pasta de sessões do Claude Desktop (`DESKTOP_SESSIONS_ROOT` e `desktop_sessions_root`, `scripts/askaway.py`). |
 
@@ -248,7 +248,7 @@ Regras básicas:
 
 | # | Passo | Rodar | Expect |
 |---|---|---|---|
-| 1 | Verificar o `python3` e um Python 3.12 ou mais novo | `command -v python3 && (for p in python3 python3.12 python3.13 python3.14; do "$p" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null && exit 0; done; exit 1)` | Código de saída 0. Outro código quer dizer que falta o `python3` ou que não há Python 3.12 ou mais novo no `PATH`; a não ser que exista `python3.12`, `python3.13` ou `python3.14` em `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin` ou `~/.local/bin`, pare e informe. |
+| 1 | Verificar o `python3` e um Python 3.12 ou mais novo | `command -v python3 && (for python in python3 python3.12 python3.13 python3.14; do "$python" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null && exit 0; done; exit 1)` | Código de saída 0. Outro código quer dizer que falta o `python3` ou que não há Python 3.12 ou mais novo no `PATH`; a não ser que exista `python3.12`, `python3.13` ou `python3.14` em `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin` ou `~/.local/bin`, pare e informe. |
 | 2 | Verificar o Claude Code | `claude --version` | Imprime uma versão e `(Claude Code)`; código de saída 0. |
 | 3 | 🧑 Adicionar o marketplace | `claude plugin marketplace add KeepGlide/claude-plugins` | Código de saída 0; `claude plugin marketplace list` mostra `keepglide`. |
 | 4 | 🧑 Instalar o plugin | `claude plugin install askaway-user@keepglide` | Código de saída 0; `claude plugin list` mostra `askaway-user@keepglide`. |
