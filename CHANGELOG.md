@@ -8,6 +8,30 @@ Commit hashes name the change in `git log`.
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-24
+
+### Changed
+- **Each option is its own card**: every option of a question is drawn in a rounded box of its own, with its details indented under it.
+- **Best option first**: the recommended option is drawn first and the others follow by fit, best first, with options that have no fit last. The letters and hotkeys stay as the agent wrote them.
+
+### Fixed
+- **Works where the default Python is old**: on macOS the default Python is older than the 3.12 that AskAway User needs, so its hooks, its guard and its command line did nothing. It now restarts itself on Python 3.12, 3.13 or 3.14 when one is installed.
+
+### Security
+- **The guard reads two dots in a path both ways**: a path with a parent-folder step after a link, or a link made inside a linked folder, could reach the folder that holds the questions without being denied. The guard now denies it under either reading.
+
+## [3.1.0] - 2026-12-05
+
+### Changed
+- **Closed questions leave sooner**: delivered and expired questions are now removed after 2 days, or earlier once there are more than the 30 newest, instead of after 30 days. An item a session still waits for is kept for at least 30 days.
+- **Removed questions are archived**: before a closed question is removed, it is written to a monthly archive file in the folder that holds the questions.
+
+### Performance
+- **Less processor use while idle**: the panel looks for new questions every 15 seconds instead of every 5, and checks them faster.
+
+### Documentation
+- **Late entry**: version 3.1.0 was published without an entry in this changelog, so this one was written with version 3.2.0.
+
 ## [3.0.0] - 2026-11-28
 
 ### Added
