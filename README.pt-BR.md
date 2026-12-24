@@ -193,13 +193,13 @@ Passo a passo:
 ## 📋 Pré-requisitos
 
 - Claude Code 2.1.295 ou mais recente, que carrega mods e ganchos de plugins (o arquivo de ganchos usa `onFailure`, veja [ganchos](https://code.claude.com/docs/en/hooks)). Testado com o Claude Code 2.1.296 (`claude --version`).
-- Python 3.12 ou mais novo, só com a biblioteca padrão, e um `python3` no seu `PATH`. Esse `python3` pode ser mais antigo, como no macOS: o script então se reinicia no primeiro `python3.12`, `python3.13` ou `python3.14` que achar no `PATH`, depois em `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin` e `~/.local/bin` (`_newer_pythons`, `scripts/askaway.py`). Testado com o Python 3.12.
+- Python 3.12 ou mais novo, só com a biblioteca padrão, e um `python3` no seu `PATH`. Esse `python3` pode ser mais antigo, como no macOS: o script então se reinicia no primeiro `python3.12`, `python3.13` ou `python3.14` que achar no `PATH`, depois em `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin` e `~/.local/bin` (`_newer_python`, `scripts/askaway.py`); um que não roda é pulado. Testado com o Python 3.12.
 - Nenhuma conta, serviço ou chave de API.
 
 | Plataforma | Status | Observações |
 |---|---|---|
 | Linux | ✅ | Testado com o Claude Code 2.1.296 e o Python 3.12.3. Os passos de shell da spec de instalação foram verificados só aqui, exceto o passo 1, também verificado no macOS. |
-| macOS | ⚠️ | As duas suítes passaram num Mac Intel em 2026-12-24; o painel não foi conferido visualmente lá. O `python3` da Apple é anterior ao 3.12, então instale também o Python 3.12, 3.13 ou 3.14. A pasta de sessões do Claude Desktop é `~/Library/Application Support/Claude/claude-code-sessions`. |
+| macOS | ⚠️ | As duas suítes passaram num Mac Intel em 2026-12-24, com o Claude Code 2.1.358; o painel não foi conferido visualmente lá. O `python3` da Apple é anterior ao 3.12, então instale também o Python 3.12, 3.13 ou 3.14. A pasta de sessões do Claude Desktop é `~/Library/Application Support/Claude/claude-code-sessions`. |
 | Windows | ❌ | Não testado. O código não tem caminho para Windows na pasta de sessões do Claude Desktop (`DESKTOP_SESSIONS_ROOT` e `desktop_sessions_root`, `scripts/askaway.py`). |
 
 Desde a 1.1.3, as chamadas de shell do painel usam só opções POSIX ou documentadas pelo BSD (`mv -f` no lugar do `mv -fT` do GNU; uma idade de trava antiga que nenhuma trava nova casa, nem no `find -mmin` do GNU nem no do BSD). Os testes do mod simulam o shell. As duas suítes passaram num Mac Intel em 2026-12-24.
@@ -794,9 +794,9 @@ Encontrou um? [Abra uma issue](https://github.com/KeepGlide/askaway-user/issues/
 | Categoria | Testes |
 |---|---|
 | Mod (TypeScript), `plugins/askaway-user/tests/` | 659 |
-| CLI e ganchos (Python), `plugins/askaway-user/scripts/tests/` | 2342 |
+| CLI e ganchos (Python), `plugins/askaway-user/scripts/tests/` | 2347 |
 
-As contagens são os testes de `claude plugin test plugins/askaway-user` (659 passaram) e os testes coletados por `python3 -m pytest tests --collect-only -q` em `plugins/askaway-user/scripts` (2342; a execução teve 2341 aprovados e 1 pulado), ambas em 2026-12-24 sobre a árvore da versão 3.2.0, num Mac Intel.
+As contagens são os testes de `claude plugin test plugins/askaway-user` (659 passaram) e os testes coletados por `python3 -m pytest tests --collect-only -q` em `plugins/askaway-user/scripts` (2347; a execução teve 2346 aprovados e 1 pulado), ambas em 2026-12-24 sobre a árvore da versão 3.2.0, num Mac Intel.
 
 ## 🔧 Desenvolvimento
 

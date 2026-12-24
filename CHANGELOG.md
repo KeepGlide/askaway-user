@@ -15,7 +15,7 @@ Commit hashes name the change in `git log`.
 - **Best option first**: the recommended option is drawn first and the others follow by fit, best first, with options that have no fit last. The letters and hotkeys stay as the agent wrote them.
 
 ### Fixed
-- **Works where the default Python is old**: on macOS the default Python is older than the 3.12 that AskAway User needs, so its hooks, its guard and its command line did nothing. It now restarts itself on Python 3.12, 3.13 or 3.14 when one is installed.
+- **Works where the default Python is old**: on macOS the default Python is older than the 3.12 that AskAway User needs, so its hooks, its guard and its command line did nothing. It now restarts itself on Python 3.12, 3.13 or 3.14 when one is installed, and skips one that does not run.
 
 ### Security
 - **The guard reads two dots in a path both ways**: a path with a parent-folder step after a link, or a link made inside a linked folder, could reach the folder that holds the questions without being denied. The guard now denies it under either reading.
@@ -1136,7 +1136,8 @@ Third gauntlet round (40 personas over betas 14 to 25): 150 findings, 64 adopted
 - The README describes the away flow and what each card carries, matches every claim to the plugin, and adds a screenshot (150ad49, 6020300).
 - SPEC.md records the 0.4.0-beta.5 live check of the pane layout (0f43a9f).
 
-[Unreleased]: https://github.com/KeepGlide/askaway-user/compare/v3.0.0...HEAD
+[Unreleased]: https://github.com/KeepGlide/askaway-user/compare/v3.2.0...HEAD
+[3.2.0]: https://github.com/KeepGlide/askaway-user/compare/v3.0.0...v3.2.0
 [3.0.0]: https://github.com/KeepGlide/askaway-user/compare/v2.4.1...v3.0.0
 [2.4.1]: https://github.com/KeepGlide/askaway-user/compare/v2.4.0...v2.4.1
 [2.4.0]: https://github.com/KeepGlide/askaway-user/compare/v2.3.1...v2.4.0

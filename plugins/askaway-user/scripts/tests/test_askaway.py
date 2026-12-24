@@ -3192,12 +3192,17 @@ def _run_as_older_python(argv, *, env=None, stdin="", setup=""):
                           input=stdin, env={**os.environ, **(env or {})})
 
 
-def _python_named(folder, name, body):
+def _program(folder, name, body):
     folder.mkdir(exist_ok=True)
     path = folder / name
     path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+def _newer_python(folder, body, name="python3.12"):
+    """A stand-in for a newer Python: asked for its version (python -I ...) it reads all its stdin and names itself."""
+    return _program(folder, name, f'if [ "$1" = -I ]; then /bin/cat > /dev/null; echo "$0"; exit; fi\n{body}')
 
 
 def _assert_one_version_error(proc):
@@ -3213,60 +3218,65 @@ def test_script_on_an_older_python_with_no_newer_one_prints_one_json_error_to_st
 
 
 def test_script_on_an_older_python_restarts_on_the_newer_one_with_its_arguments_and_stdin(home, tmp_path):
-    _python_named(tmp_path / "bin", "python3.12", 'printf "%s\\n" "$@"; /bin/cat')
+    _newer_python(tmp_path / "bin", 'printf "%s\\n" "$@"; /bin/cat')
     proc = _run_as_older_python(["ask", "--json", "a b"], env={"PATH": str(tmp_path / "bin")}, stdin="the event")
     assert proc.stdout.splitlines() == [str(SCRIPT), "ask", "--json", "a b", "the event"]
     assert proc.stderr == ""
 
 
+UNUSABLE_PYTHONS = {
+    "a version manager's shim with no version chosen": "echo 'python3.12: command not found' >&2; exit 127",
+    "a program that prints nothing": "exit 0",
+    "a program that prints something else": "echo hello",
+    "a program that names itself and fails": 'echo "$0"; exit 1',
+    "an older Python": 'if [ "$1" = -I ]; then echo; else echo older; fi',
+}
+
+
+@pytest.mark.parametrize("body", UNUSABLE_PYTHONS.values(), ids=UNUSABLE_PYTHONS)
+def test_a_python_3_12_name_that_does_not_run_a_newer_python_gives_way_to_the_next_one(body, home, tmp_path):
+    _program(tmp_path / "unusable", "python3.12", body)
+    _newer_python(tmp_path / "good", "echo good; exit 3")
+    proc = _run_as_older_python(["ask"], env={"PATH": f"{tmp_path / 'unusable'}:{tmp_path / 'good'}"})
+    assert (proc.returncode, proc.stdout.splitlines(), proc.stderr) == (3, ["good"], "")
+
+
 def test_a_newer_python_that_cannot_start_gives_way_to_the_next_one(home, tmp_path):
-    broken = _python_named(tmp_path / "broken", "python3.12", "")
-    broken.write_bytes(b"\x00 not a program")
-    _python_named(tmp_path / "good", "python3.12", "echo good")
+    _program(tmp_path / "broken", "python3.12", "").write_bytes(b"\x00 not a program")
+    _newer_python(tmp_path / "good", "echo good")
     proc = _run_as_older_python(["ask"], env={"PATH": f"{tmp_path / 'broken'}:{tmp_path / 'good'}"})
     assert proc.stdout.splitlines() == ["good"]
     assert proc.stderr == ""
 
 
-def _older_python_named_newer(folder, setup=""):
-    probe = (f"import os, runpy, sys; sys.version_info = (3, 11, 0, 'final', 0); {setup}sys.argv = ['askaway.py', 'ask']; "
-             f"runpy.run_path({str(SCRIPT)!r}, run_name='__main__')")
-    return _python_named(folder, "python3.12", f"echo older\nexec {sys.executable} -c \"{probe}\"")
-
-
-def test_a_newer_python_name_that_is_an_older_python_gives_way_to_the_next_one(home, tmp_path):
-    _older_python_named_newer(tmp_path / "older")
-    _python_named(tmp_path / "good", "python3.12", "echo good")
-    proc = _run_as_older_python(["ask"], env={"PATH": f"{tmp_path / 'older'}:{tmp_path / 'good'}"})
-    assert proc.stdout.splitlines() == ["older", "good"]
-    assert proc.stderr == ""
-
-
-def test_newer_python_names_that_are_all_older_pythons_are_each_tried_once_and_then_reported(home, tmp_path):
+def test_script_on_an_older_python_reports_the_version_when_no_name_runs_a_newer_one(home, tmp_path):
+    for folder, body in zip("abcde", UNUSABLE_PYTHONS.values(), strict=True):
+        _program(tmp_path / folder, "python3.12", body)
     only_here = f"access = os.access; os.access = lambda path, mode: path.startswith({str(tmp_path)!r}) and access(path, mode); "
-    for folder in ("one", "two"):
-        _older_python_named_newer(tmp_path / folder, setup=only_here)
-    proc = _run_as_older_python(["ask"], env={"PATH": f"{tmp_path / 'one'}:{tmp_path / 'two'}"}, setup=only_here)
-    assert proc.returncode == 0
-    assert proc.stdout.splitlines() == ["older", "older"]
-    assert len(proc.stderr.splitlines()) == 1 and "3.12" in proc.stderr
+    path = ":".join(str(tmp_path / folder) for folder in "abcde")
+    _assert_one_version_error(_run_as_older_python(["ask"], env={"PATH": path}, setup=only_here))
+
+
+def test_script_on_an_older_python_starts_the_program_behind_a_shim(home, tmp_path):
+    real = _newer_python(tmp_path / "real", "echo real")
+    _program(tmp_path / "shims", "python3.12", f'if [ "$1" = -I ]; then echo {real}; else echo shim; fi')
+    proc = _run_as_older_python(["ask"], env={"PATH": str(tmp_path / "shims")})
+    assert proc.stdout.splitlines() == ["real"]
+
+
+def test_script_on_an_older_python_follows_the_order_of_path(home, tmp_path):
+    _newer_python(tmp_path / "first", "echo 3.13", name="python3.13")
+    _newer_python(tmp_path / "second", "echo 3.12")
+    proc = _run_as_older_python(["ask"], env={"PATH": f"{tmp_path / 'first'}:{tmp_path / 'second'}"})
+    assert proc.stdout.splitlines() == ["3.13"]
 
 
 def test_a_relative_path_entry_never_supplies_the_newer_python(home, tmp_path):
-    _python_named(tmp_path / "bin", "python3.12", "echo planted")
+    _newer_python(tmp_path / "bin", "echo planted")
     proc = _run_as_older_python(["ask"], env={"PATH": "bin:"}, setup=(
         f"os.chdir({str(tmp_path)!r}); isfile = os.path.isfile; "
         "os.path.isfile = lambda path: path.startswith('bin') and isfile(path); "))
     _assert_one_version_error(proc)
-
-
-def test_the_restart_mark_does_not_reach_the_processes_the_script_starts(home):
-    probe = (f"import os, runpy, sys; sys.argv = ['askaway.py', '--help']\n"
-             f"try: runpy.run_path({str(SCRIPT)!r}, run_name='__main__')\n"
-             "except SystemExit: print('ASKAWAY_RERUN' in os.environ)")
-    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=20, check=False,
-                          env={**os.environ, "ASKAWAY_RERUN": "1"})
-    assert proc.stdout.splitlines()[-1] == "False"
 
 
 @pytest.mark.skipif(not os.access("/usr/bin/python3", os.X_OK) or subprocess.run(

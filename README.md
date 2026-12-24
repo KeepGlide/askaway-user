@@ -193,13 +193,13 @@ Step by step:
 ## 📋 Prerequisites
 
 - Claude Code 2.1.295 or later, which loads mods and plugin hooks (the hooks file uses `onFailure`, see [hooks](https://code.claude.com/docs/en/hooks)). Tested with Claude Code 2.1.296 (`claude --version`).
-- Python 3.12 or newer, standard library only, and a `python3` on your `PATH`. That `python3` may be older, as on macOS: the script then restarts itself on the first `python3.12`, `python3.13` or `python3.14` it finds on `PATH`, then in `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin` (`_newer_pythons`, `scripts/askaway.py`). Tested with Python 3.12.
+- Python 3.12 or newer, standard library only, and a `python3` on your `PATH`. That `python3` may be older, as on macOS: the script then restarts itself on the first `python3.12`, `python3.13` or `python3.14` it finds on `PATH`, then in `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin` (`_newer_python`, `scripts/askaway.py`); one that does not run is skipped. Tested with Python 3.12.
 - No account, service or API key.
 
 | Platform | Status | Notes |
 |---|---|---|
 | Linux | ✅ | Tested with Claude Code 2.1.296 and Python 3.12.3. The shell steps of the install spec were checked here only, except step 1, also checked on macOS. |
-| macOS | ⚠️ | Both suites passed on an Intel Mac on 2026-12-24; the panel was not checked by eye there. Apple's `python3` is older than 3.12, so install Python 3.12, 3.13 or 3.14 too. The Claude Desktop session folder is `~/Library/Application Support/Claude/claude-code-sessions`. |
+| macOS | ⚠️ | Both suites passed on an Intel Mac on 2026-12-24, with Claude Code 2.1.358; the panel was not checked by eye there. Apple's `python3` is older than 3.12, so install Python 3.12, 3.13 or 3.14 too. The Claude Desktop session folder is `~/Library/Application Support/Claude/claude-code-sessions`. |
 | Windows | ❌ | Not tested. The code has no Windows path for the Claude Desktop session folder (`DESKTOP_SESSIONS_ROOT` and `desktop_sessions_root`, `scripts/askaway.py`). |
 
 The panel's shell calls use only POSIX or BSD-documented options since 1.1.3 (`mv -f` instead of GNU `mv -fT`; a stale-lock age that no fresh lock matches under GNU or BSD `find -mmin`). The mod tests fake the shell. Both suites passed on an Intel Mac on 2026-12-24.
@@ -794,9 +794,9 @@ Found one? [Open an issue](https://github.com/KeepGlide/askaway-user/issues/new)
 | Category | Tests |
 |---|---|
 | Mod (TypeScript), `plugins/askaway-user/tests/` | 659 |
-| CLI and hooks (Python), `plugins/askaway-user/scripts/tests/` | 2342 |
+| CLI and hooks (Python), `plugins/askaway-user/scripts/tests/` | 2347 |
 
-The counts are the tests of `claude plugin test plugins/askaway-user` (659 passed) and the tests collected by `python3 -m pytest tests --collect-only -q` in `plugins/askaway-user/scripts` (2342; the run passed 2341 and skipped 1), both on 2026-12-24 on the 3.2.0 release tree, on an Intel Mac.
+The counts are the tests of `claude plugin test plugins/askaway-user` (659 passed) and the tests collected by `python3 -m pytest tests --collect-only -q` in `plugins/askaway-user/scripts` (2347; the run passed 2346 and skipped 1), both on 2026-12-24 on the 3.2.0 release tree, on an Intel Mac.
 
 ## 🔧 Development
 
