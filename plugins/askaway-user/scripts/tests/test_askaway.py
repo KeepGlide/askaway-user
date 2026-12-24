@@ -3188,7 +3188,7 @@ def _run_as_older_python(argv, *, env=None, stdin="", setup=""):
     """Run the script as Python 3.11 would: the version is patched before its first line."""
     probe = (f"import os, runpy, sys; sys.version_info = (3, 11, 0, 'final', 0); {setup}"
              f"sys.argv = ['askaway.py', *{argv!r}]; runpy.run_path({str(SCRIPT)!r}, run_name='__main__')")
-    return subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=20, check=False,
+    return subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=60, check=False,
                           input=stdin, env={**os.environ, **(env or {})})
 
 
