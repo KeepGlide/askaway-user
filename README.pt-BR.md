@@ -193,7 +193,7 @@ Passo a passo:
 ## 📋 Pré-requisitos
 
 - Claude Code 2.1.295 ou mais recente, que carrega mods e ganchos de plugins (o arquivo de ganchos usa `onFailure`, veja [ganchos](https://code.claude.com/docs/en/hooks)). Testado com o Claude Code 2.1.296 (`claude --version`).
-- Python 3.12 ou mais novo, só com a biblioteca padrão, e um `python3` no seu `PATH`. Esse `python3` pode ser mais antigo, como no macOS: o script então se reinicia no primeiro `python3.12`, `python3.13` ou `python3.14` que achar no `PATH`, depois em `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin` e `~/.local/bin` (`_newer_python`, `scripts/askaway.py`); um que não roda é pulado. Testado com o Python 3.12.
+- Python 3.12 ou mais novo, só com a biblioteca padrão, e um `python3` no seu `PATH`. Esse `python3` pode ser mais antigo, como no macOS: o script então se reinicia no primeiro `python3.12`, `python3.13` ou `python3.14` que achar no `PATH`, depois em `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin` e `~/.local/bin` (`_newer_python`, `scripts/askaway.py`); um que falha é pulado, um que trava é esperado. Testado com o Python 3.12.
 - Nenhuma conta, serviço ou chave de API.
 
 | Plataforma | Status | Observações |
@@ -769,6 +769,7 @@ Relate uma vulnerabilidade em privado, não numa issue pública. [SECURITY.md](S
 | A CLI imprime `"action": "refile"` com um `error` | A entrada é inválida ou está incompleta, por exemplo falta um campo, `fit` não é um inteiro de 0 a 100, ou há menos de duas opções | Complete os campos citados em `error` e registre a pergunta de novo. |
 | A CLI imprime `"error": "internal error"` | Falha interna; nada foi registrado | Pare se `action` for `pause`; senão, siga com a opção recomendada e informe o texto do erro. |
 | A CLI ou um gancho imprime `askaway needs Python 3.12 or newer` | Nenhum Python 3.12 ou mais novo roda como `python3`, e nenhum `python3.12`, `python3.13` ou `python3.14` foi encontrado | Instale um deles no seu `PATH` ou numa das pastas de [Pré-requisitos](#-pré-requisitos). |
+| Toda chamada de ferramenta é negada depois de uns 5 s de espera, com um `python3` mais antigo | Um `python3.12`, `python3.13` ou `python3.14` achado primeiro trava, então o guarda de pausa estoura o tempo | Rode cada um com `--version` num terminal e conserte o que trava ou tire-o do seu `PATH`. |
 | O painel está no idioma errado | As variáveis de locale dizem outra coisa | Rode `/askaway lang en` ou `/askaway lang pt-BR`. |
 | Uma resposta nunca chega à sessão | A sessão ainda não leu, ou a resposta expirou sem ser lida depois de 7 dias | Confira com `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/askaway.py" status <id>`; a linha de estado no painel mostra o estado da entrega. |
 | A CLI imprime `"error": "answer refused: ..."` | Uma resposta `cli` a uma pergunta de outra sessão, ou a partir de um shell sem id de sessão | Responda pelo painel do AskAway User, ou pela sessão que perguntou. |

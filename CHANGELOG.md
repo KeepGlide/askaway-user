@@ -15,7 +15,7 @@ Commit hashes name the change in `git log`.
 - **Best option first**: the recommended option is drawn first and the others follow by fit, best first, with options that have no fit last. The letters and hotkeys stay as the agent wrote them.
 
 ### Fixed
-- **Works where the default Python is old**: on macOS the default Python is older than the 3.12 that AskAway User needs, so its hooks, its guard and its command line did nothing. It now restarts itself on Python 3.12, 3.13 or 3.14 when one is installed, and skips one that does not run.
+- **Works where the default Python is old**: on macOS the default Python is older than the 3.12 that AskAway User needs, so its hooks, its guard and its command line did nothing. It now restarts itself on Python 3.12, 3.13 or 3.14 when one is installed, and skips one that fails.
 
 ### Security
 - **The guard reads two dots in a path both ways**: a path with a parent-folder step after a link, or a link made inside a linked folder, could reach the folder that holds the questions without being denied. The guard now denies it under either reading.

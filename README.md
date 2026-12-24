@@ -193,7 +193,7 @@ Step by step:
 ## 📋 Prerequisites
 
 - Claude Code 2.1.295 or later, which loads mods and plugin hooks (the hooks file uses `onFailure`, see [hooks](https://code.claude.com/docs/en/hooks)). Tested with Claude Code 2.1.296 (`claude --version`).
-- Python 3.12 or newer, standard library only, and a `python3` on your `PATH`. That `python3` may be older, as on macOS: the script then restarts itself on the first `python3.12`, `python3.13` or `python3.14` it finds on `PATH`, then in `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin` (`_newer_python`, `scripts/askaway.py`); one that does not run is skipped. Tested with Python 3.12.
+- Python 3.12 or newer, standard library only, and a `python3` on your `PATH`. That `python3` may be older, as on macOS: the script then restarts itself on the first `python3.12`, `python3.13` or `python3.14` it finds on `PATH`, then in `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin` (`_newer_python`, `scripts/askaway.py`); one that fails is skipped, one that hangs is waited for. Tested with Python 3.12.
 - No account, service or API key.
 
 | Platform | Status | Notes |
@@ -769,6 +769,7 @@ Report a vulnerability privately, not in a public issue. [SECURITY.md](SECURITY.
 | The CLI prints `"action": "refile"` with an `error` | The entry is invalid or incomplete, for example a field is missing, `fit` is not an integer 0-100, or there are fewer than two options | Complete the fields named in `error` and file the question again. |
 | The CLI prints `"error": "internal error"` | An internal failure; nothing was filed | Stop if `action` is `pause`; otherwise continue on the recommended option, and report the error text. |
 | The CLI or a hook prints `askaway needs Python 3.12 or newer` | No Python 3.12 or newer runs as `python3`, and none named `python3.12`, `python3.13` or `python3.14` was found | Install one of them on your `PATH` or in one of the folders in [Prerequisites](#-prerequisites). |
+| Every tool call is denied after a wait of about 5 s, with an older `python3` | A `python3.12`, `python3.13` or `python3.14` found first hangs, so the pause guard runs out of time | Run each one with `--version` in a terminal, then repair the one that hangs or take it off your `PATH`. |
 | The panel is in the wrong language | The locale variables say otherwise | Run `/askaway lang en` or `/askaway lang pt-BR`. |
 | An answer never reaches the session | The session has not read it yet, or the answer expired unread after 7 days | Check it with `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/askaway.py" status <id>`; the status line in the panel shows the delivery state. |
 | The CLI prints `"error": "answer refused: ..."` | A `cli` answer to a question of another session, or from a shell with no session id | Answer from the AskAway User panel, or from the session that asked. |
