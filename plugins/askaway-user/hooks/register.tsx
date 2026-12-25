@@ -62,7 +62,9 @@ import * as flow from './wizard'
 import type { Group, Pick, Wizard } from './wizard'
 
 const PANE = 'askaway'
-const POLL_MS = 5000
+// Every open session polls the state folder, so the interval is what an idle session costs; 15 s keeps a hand-off
+// under ~20 s with PROMPT_DELAY_MS.
+export const POLL_MS = 15_000
 // A draft.json stamped more than this past the clock is pulled back to the clock: a far-future stamp would hold off later drafts.
 const DRAFT_SKEW_MS = 60_000
 // A draft.lock folder over this many minutes old is a dead window's lock (saveDraft removes it). find's `-mmin +N` reads the age per
@@ -312,8 +314,9 @@ async function readCached<T>(
     }
   }
   if (listed !== undefined) {
+    const listedIds = new Set(ids)
     for (const id of [...cache.keys()]) {
-      if (!ids.includes(id)) cache.delete(id)
+      if (!listedIds.has(id)) cache.delete(id)
     }
   }
   return { found, ids }
@@ -443,7 +446,8 @@ async function currentLang($: EngineInterface): Promise<Lang> {
 // a question already waiting when the session starts shows in the pane, it is not toasted.
 async function announceNew($: EngineInterface, next: Board): Promise<void> {
   const known = await read($, seen)
-  const fresh = next.questions.filter(question => !known.ids.includes(question.id))
+  const knownIds = new Set(known.ids)
+  const fresh = next.questions.filter(question => !knownIds.has(question.id))
   if (known.isPrimed && fresh.length === 0) return
   await update($, seen, () => ({ isPrimed: true, ids: [...known.ids, ...fresh.map(question => question.id)] }))
   if (!known.isPrimed) return
@@ -523,7 +527,7 @@ function anchorStep(prev: Wizard, active: Group | undefined, switched: boolean):
 // The last `list --open` run: the linked open ids it covered and when it ran.
 let endedCheck: { key: string; at: number } | undefined
 // The `list --open` failure last logged, undefined once a run succeeds: a run that keeps failing the same way is logged once
-// rather than at every 5 s poll (the draftFailing pattern; gauntlet 7 review F8).
+// rather than at every poll (the draftFailing pattern; gauntlet 7 review F8).
 let endedListFailure: string | undefined
 
 // Asks the CLI which open questions belong to an ended session; only questions that name a session can. A run that fails
@@ -1229,7 +1233,7 @@ async function writeUnsavedNow($: EngineInterface, home: string): Promise<boolea
   return true
 }
 
-// Logs a failed draft.json save once: the poll retries it every 5 s, so the same text is logged again only when it changes or
+// Logs a failed draft.json save once: the poll retries it on every poll, so the same text is logged again only when it changes or
 // a save lands in between (the endedListFailure pattern).
 function logDraftSaveFailure($: EngineInterface, error: unknown): void {
   const text = error instanceof Error ? error.message : String(error)

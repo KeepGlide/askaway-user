@@ -638,7 +638,7 @@ function renderQuestion(
         </Text>
       ) : (
         <Box flexDirection="column" gap={2} marginTop={1}>
-          {question.options.map(option => renderOption(ui, lang, actions, card, option))}
+          {optionsByMerit(question).map(option => renderOption(ui, lang, actions, card, option))}
           {renderOther(ui, lang, actions, card)}
         </Box>
       )}
@@ -796,9 +796,17 @@ function renderFirstBlock(ui: Ui, question: Question, isLeaving: boolean): Rende
   )
 }
 
-// A full-width option, headed by its key letter ("A · label" on the terminal; the desktop draws the letter as the hotkey chip,
-// letterPrefixOf), its tradeoff and fit under it, then what happens, its pros
-// and its cons. The picked one is the primary button and its label starts "✓ " (the pick is not colour alone); the
+// The options in the order the card draws them: the recommended one first, then the rest by fit, best first (no fit last).
+// The sort is stable, so ties keep the order the agent wrote; the key letters and hotkeys do not change with the order.
+const optionsByMerit = (question: Question): QuestionOption[] => {
+  const rank = (option: QuestionOption): number => (option.key === question.recommended ? 0 : 1)
+  const fitOf = (option: QuestionOption): number => (typeof option.fit === 'number' ? option.fit : -1)
+  return [...question.options].sort((a, b) => rank(a) - rank(b) || fitOf(b) - fitOf(a))
+}
+
+// A full-width option in its own bordered card (dim while the card is leaving), headed by its key letter ("A · label" on the
+// terminal; the desktop draws the letter as the hotkey chip, letterPrefixOf), its tradeoff and fit under it, then what
+// happens, its pros and its cons. The picked one is the primary button and its label starts "✓ " (the pick is not colour alone); the
 // recommended one, the one whose key is the recommended key, when not picked, is bold and says "(Recommended)" in its text,
 // once: a marker the agent wrote at the start or the end of the label is not drawn (optionLabelOf, own-1), and a label that is
 // only a marker already draws the mark ("A · (Recommended)"). The key and the label are one line each (singleLine), so a line
@@ -825,7 +833,7 @@ function renderOption(ui: Ui, lang: Lang, actions: PaneActions, card: CardContex
     actions.pick(question.id, { key: option.key })
   }
   return (
-    <Box key={`optrow-${question.id}-${option.key}`} flexDirection="column">
+    <Box key={`optrow-${question.id}-${option.key}`} flexDirection="column" borderStyle="round" borderDimColor={isLeaving} paddingX={1}>
       {held.hold(key, [text, isPicked, isBold, isLeaving, hotkey], onPress, press => (
         <Button
           key={key}
@@ -839,7 +847,7 @@ function renderOption(ui: Ui, lang: Lang, actions: PaneActions, card: CardContex
         </Button>
       ))}
       {(tradeoffLine !== undefined || details.length > 0) && (
-        <Box flexDirection="column" paddingLeft={1}>
+        <Box flexDirection="column" paddingLeft={2}>
           {tradeoffLine !== undefined && <Text dimColor={isSubRowDim}>{tradeoffLine}</Text>}
           {details.map(([label, text]) => (
             <Text key={label} dimColor={isSubRowDim}>
@@ -891,8 +899,9 @@ function renderOther(ui: Ui, lang: Lang, actions: PaneActions, card: CardContext
   // The desktop draws a plain Button's hotkey cue before its label and any other Button's after it, so there the link is not
   // plain: its letter sits at the end, as the options' letters do. The terminal draws no cue and keeps the plain link.
   const isPlain = !isChosen && card.surface !== 'desktop'
+  // Two cells in: the option cards' border and side padding, so the letters and the └ glyphs line up with theirs.
   return (
-    <Box key={`other-row-${question.id}`} flexDirection="column">
+    <Box key={`other-row-${question.id}`} flexDirection="column" paddingLeft={2}>
       {held.hold(key, [label, isChosen, isLeaving, hotkey, isPlain], onPress, press => (
         <Button
           key={key}
@@ -912,7 +921,7 @@ function renderOther(ui: Ui, lang: Lang, actions: PaneActions, card: CardContext
           No submitLabel: with one the desktop draws a submit button beside the field and plain Enter types a newline; without
           it there is no button and Enter keeps the text, as the placeholder says. */}
       {!isLeaving && (
-        <Box flexDirection="row" alignItems="flex-start" width="100%" paddingLeft={1}>
+        <Box flexDirection="row" alignItems="flex-start" width="100%" paddingLeft={2}>
           <Text dimColor={isLeaving}>{BRANCH_PREFIX}</Text>
           <Box flexDirection="column" alignItems="stretch" flexGrow={1} flexShrink={1} width="100%">
             <Input

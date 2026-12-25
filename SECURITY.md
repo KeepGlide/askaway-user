@@ -2,12 +2,12 @@
 
 ## Supported versions
 
-AskAway User is stable from `1.0.0`. Fixes land on the latest `2.x` release.
+AskAway User is stable from `1.0.0`. Fixes land on the latest `3.x` release.
 
 | Version | Supported |
 | ------- | --------- |
-| `3.0.0` (latest) | ✅ |
-| `2.4.1`, `2.4.0`, `2.3.1`, `2.3.0`, `2.2.0`, `2.1.1`, `2.1.0`, `2.0.1`, `2.0.0`, `1.1.13` and earlier `1.1.x`, `1.0.3`, `1.0.2`, `1.0.1`, `1.0.0`, `0.4.3`, `0.4.2`, `0.4.1`, `0.4.0`, `0.4.0` betas and earlier `0.x` releases | ❌ |
+| `3.2.0` (latest) | ✅ |
+| `3.1.0`, `3.0.0`, `2.4.1`, `2.4.0`, `2.3.1`, `2.3.0`, `2.2.0`, `2.1.1`, `2.1.0`, `2.0.1`, `2.0.0`, `1.1.13` and earlier `1.1.x`, `1.0.3`, `1.0.2`, `1.0.1`, `1.0.0`, `0.4.3`, `0.4.2`, `0.4.1`, `0.4.0`, `0.4.0` betas and earlier `0.x` releases | ❌ |
 
 ## Reporting a vulnerability
 
@@ -26,5 +26,5 @@ AskAway User keeps its state in one folder for one user. These limits are known 
 - The Bash guard is a deterrent, not a guarantee: the panel calls the CLI itself, which is not a tool call ([README](README.md#-why-it-exists)).
 - While a high-risk question holds a session, the pause guard holds every tool call except a read-only allow-list (`READ_ONLY_TOOLS` in `scripts/askaway.py`, read-only MCP tools, and one simple inbox call); a tool added later is held until it is listed there ([spec](plugins/askaway-user/SPEC.md#hook-modes)). `Skill`, `WebFetch` and `WebSearch` are held: the inline `` !`command` `` lines of a skill are checked only against permission rules, with no PreToolUse hook ([skills](https://code.claude.com/docs/en/skills)), so holding the `Skill` call is what stops them, and the web tools send model-chosen text out.
 - The pause guard blocks the call when it times out or crashes only through the hook's `"onFailure": "block"` field, which needs Claude Code 2.1.295 or later ([hooks reference](https://code.claude.com/docs/en/hooks)). On an older Claude Code, a timeout or a crash of the pause guard lets the call through ([spec](plugins/askaway-user/SPEC.md#hook-modes)).
-- Below Python 3.12 every hook, the pause guard included, prints a version error on stderr and exits 0, which `onFailure` does not count as a failure: there the pause and the Bash and file guard hold nothing ([spec](plugins/askaway-user/SPEC.md#hook-modes)).
+- Every hook needs Python 3.12 or newer. Started by an older one, it restarts itself on `python3.12`, `python3.13` or `python3.14`; when it finds none, every hook, the pause guard included, prints a version error on stderr and exits 0, which `onFailure` does not count as a failure: there the pause and the Bash and file guard hold nothing ([spec](plugins/askaway-user/SPEC.md#hook-modes)).
 - AskAway User makes no network calls of its own.

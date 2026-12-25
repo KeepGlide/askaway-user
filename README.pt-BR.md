@@ -52,7 +52,7 @@
 
 ## 📌 Status
 
-**Estável** (`3.0.0`). O AskAway User segue o [SemVer](https://semver.org/): a partir da `1.0.0`, uma mudança que quebre o contrato JSON da CLI ou o formato das perguntas guardadas só vem numa nova versão major. As mudanças de cada versão estão em [CHANGELOG.md](CHANGELOG.md).
+**Estável** (`3.2.0`). O AskAway User segue o [SemVer](https://semver.org/): a partir da `1.0.0`, uma mudança que quebre o contrato JSON da CLI ou o formato das perguntas guardadas só vem numa nova versão major. As mudanças de cada versão estão em [CHANGELOG.md](CHANGELOG.md).
 
 > [!WARNING]
 > A API de mods muda entre as versões do Claude Code, então um Claude Code mais novo pode mudar o painel antes de o AskAway User acompanhar ([Problemas conhecidos](#-problemas-conhecidos)).
@@ -126,7 +126,7 @@ Reinicie o Claude Code, ou rode `/reload-plugins` se a sua versão tiver o coman
 
 ## ⚙️ Como funciona
 
-O AskAway User tem duas partes que compartilham uma pasta de estado. A CLI (`scripts/askaway.py`) registra e responde perguntas, um arquivo JSON por item, e roda os quatro ganchos de comando de `hooks/command-hooks.json` (`deliver`, `ask-guard`, `pause-guard`, `stamp-asker`). O painel (um mod carregado de `hooks/register.tsx`) consulta a pasta a cada 5 segundos (`POLL_MS = 5000` em `hooks/register.tsx`) e grava respostas só pela CLI.
+O AskAway User tem duas partes que compartilham uma pasta de estado. A CLI (`scripts/askaway.py`) registra e responde perguntas, um arquivo JSON por item, e roda os quatro ganchos de comando de `hooks/command-hooks.json` (`deliver`, `ask-guard`, `pause-guard`, `stamp-asker`). O painel (um mod carregado de `hooks/register.tsx`) consulta a pasta a cada 15 segundos (`POLL_MS = 15_000` em `hooks/register.tsx`) e grava respostas só pela CLI.
 
 Componentes e fluxo dos arquivos:
 
@@ -137,7 +137,7 @@ flowchart LR
     stamp["gancho stamp-asker, depois do Bash"] -->|"grava asker numa pausa nova"| q
     guard["gancho pause-guard, antes de cada chamada de ferramenta"] -->|"lê"| q
     guard -->|"leitor, e segura quem perguntou"| agent
-    q -->|"consulta a cada 5 s"| panel["Painel: faixa, aviso, árvore, um cartão"]
+    q -->|"consulta a cada 15 s"| panel["Painel: faixa, aviso, árvore, um cartão"]
     panel -->|"gera um token de uso único"| tokens[("panel-tokens/")]
     panel -->|"answer --by panel"| cli
     cli -->|"vale a primeira gravação"| a[("a/ respostas")]
@@ -162,7 +162,7 @@ sequenceDiagram
     Hooks->>Folder: stamp-asker grava asker
     Agent->>Hooks: próxima chamada de ferramenta
     Hooks-->>Agent: pause-guard a nega enquanto a pausa vale
-    Panel->>Folder: consulta a cada 5 s
+    Panel->>Folder: consulta a cada 15 s
     Panel-->>You: botão da faixa e aviso
     You->>Panel: escolhe opções e depois Enviar tudo
     Panel->>Folder: token em panel-tokens/, depois answer --by panel grava a/
@@ -188,21 +188,21 @@ Passo a passo:
    - **A retenção:** enquanto uma pergunta desta sessão que pausa (uma `high` no `auto`, qualquer uma no `strict`) espera a entrega a quem perguntou, as chamadas de ferramenta desse agente são negadas, exceto uma chamada simples de `ask`, `status`, `list`, `wait` ou `export`, as ferramentas de `READ_ONLY_TOOLS` (`Read`, `Grep`, `Glob`, as de lista de tarefas e de plano) e as ferramentas MCP só de leitura. Toda outra ferramenta é retida, incluindo `Skill`, `WebFetch` e `WebSearch`, e também uma ferramenta que o Claude Code adicionar depois, até ser listada em `READ_ONLY_TOOLS`. Sem pausa em arquivo, o gancho sai antes dos imports pesados. Uma sessão rodando `/goal` não é retida por uma pausa, já que não pode parar para esperar; o guarda de Bash e de arquivos acima continua valendo.
 5. **Resposta.** As escolhas são compartilhadas pelo `draft.json`. No Enviar tudo ou no Enviar resposta de uma linha, o painel gera um token de uso único em `panel-tokens/` (32 caracteres hex, modo 600, válido por 120 s) e roda `answer <id> <key> --by panel --strict` com ele em `ASKAWAY_PANEL_TOKEN`. A CLI publica `a/<id>.json` com um link exclusivo, então vale a primeira resposta, e o cartão fica esmaecido até a resposta ser gravada.
 6. **Entrega, uma cópia por destinatário.** O gancho `deliver` (SessionStart, UserPromptSubmit e PostToolUse) lê e julga todas as respostas primeiro, depois reivindica cada cópia devida com um link que não sobrescreve e imprime a linha da resposta, em inglês, como contexto do gancho. A thread principal reivindica `d/<id>.json` (`"recipient": "main"`); um subagente reivindica só as respostas das perguntas que o próprio `ask` registrou, em `s/<id>.json`, e a pausa dele só termina com essa cópia ou um vencimento. Uma sessão ociosa recebe as respostas pelo painel: ele grava as marcas `d/` (`via: "prompt"`) e envia um prompt por sessão que perguntou. Um script sem sessão lê a resposta com `wait --strict` ([Por um script fora do Claude Code](#-por-um-script-fora-do-claude-code)).
-7. **Liberação.** Uma resposta não lida vence quando o Claude Desktop liberou a sessão dela (`session-ended`) ou depois de 7 dias (`ttl`). No máximo uma vez por dia, o gancho deliver remove itens fechados mais antigos que `ASKAWAY_PRUNE_DAYS` (30 dias), e uma pergunta retirada que não tem pausa, seja qual for a janela.
+7. **Liberação.** Uma resposta não lida vence quando o Claude Desktop liberou a sessão dela (`session-ended`) ou depois de 7 dias (`ttl`). No máximo uma vez por dia, o gancho deliver remove itens fechados mais antigos que `ASKAWAY_PRUNE_DAYS` (2 dias) ou além dos `ASKAWAY_KEEP_CLOSED` (30) mais novos, depois de gravar cada um no arquivo mensal, e uma pergunta retirada que não tem pausa, seja qual for a janela.
 
 ## 📋 Pré-requisitos
 
 - Claude Code 2.1.295 ou mais recente, que carrega mods e ganchos de plugins (o arquivo de ganchos usa `onFailure`, veja [ganchos](https://code.claude.com/docs/en/hooks)). Testado com o Claude Code 2.1.296 (`claude --version`).
-- Python 3.12 ou mais novo como `python3` no seu `PATH`, só com a biblioteca padrão (o script recusa rodar abaixo de 3.12: a checagem de `sys.version_info` no topo de `scripts/askaway.py`). Testado com o Python 3.12.3.
+- Python 3.12 ou mais novo, só com a biblioteca padrão, e um `python3` no seu `PATH`. Esse `python3` pode ser mais antigo, como no macOS: o script então se reinicia no primeiro `python3.12`, `python3.13` ou `python3.14` que achar no `PATH`, depois em `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin` e `~/.local/bin` (`_newer_python`, `scripts/askaway.py`); um que falha é pulado, um que trava é esperado. Testado com o Python 3.12.
 - Nenhuma conta, serviço ou chave de API.
 
 | Plataforma | Status | Observações |
 |---|---|---|
-| Linux | ✅ | Testado com o Claude Code 2.1.296 e o Python 3.12.3. Os passos de shell da spec de instalação foram verificados só aqui. |
-| macOS | ⚠️ | A pasta de sessões do Claude Desktop é `~/Library/Application Support/Claude/claude-code-sessions` desde a 0.4.0-beta.37, coberta só por testes de unidade (`scripts/tests/test_platform_paths.py`). Desde a 1.1.3, as gravações de estado do painel usam `mv -f` portátil e uma idade de trava antiga por plataforma; os testes rodaram só no Linux, e a conferência à mão no macOS está pendente. |
+| Linux | ✅ | Testado com o Claude Code 2.1.296 e o Python 3.12.3. Os passos de shell da spec de instalação foram verificados só aqui, exceto o passo 1, também verificado no macOS. |
+| macOS | ⚠️ | As duas suítes passaram num Mac Intel em 2026-12-24, com o Claude Code 2.1.358; o painel não foi conferido visualmente lá. O `python3` da Apple é anterior ao 3.12, então instale também o Python 3.12, 3.13 ou 3.14. A pasta de sessões do Claude Desktop é `~/Library/Application Support/Claude/claude-code-sessions`. |
 | Windows | ❌ | Não testado. O código não tem caminho para Windows na pasta de sessões do Claude Desktop (`DESKTOP_SESSIONS_ROOT` e `desktop_sessions_root`, `scripts/askaway.py`). |
 
-Desde a 1.1.3, as chamadas de shell do painel usam só opções POSIX ou documentadas pelo BSD (`mv -f` no lugar do `mv -fT` do GNU; uma idade de trava antiga que nenhuma trava nova casa, nem no `find -mmin` do GNU nem no do BSD), e os testes rodaram só no Linux. O suporte ao macOS da 0.4.0-beta.37 cobre só a busca da sessão do Claude Desktop pela CLI.
+Desde a 1.1.3, as chamadas de shell do painel usam só opções POSIX ou documentadas pelo BSD (`mv -f` no lugar do `mv -fT` do GNU; uma idade de trava antiga que nenhuma trava nova casa, nem no `find -mmin` do GNU nem no do BSD). Os testes do mod simulam o shell. As duas suítes passaram num Mac Intel em 2026-12-24.
 
 ## 🚀 Instalação
 
@@ -243,12 +243,12 @@ Regras básicas:
 - 🔑 Nenhum segredo é necessário. Se um passo pedir um, pare e deixe o usuário digitá-lo.
 - 🧑 precisa da aprovação do usuário: os passos 3, 4 e 9 mudam a configuração do Claude Code ou abrem o painel dele.
 - 💸 Nenhum passo custa dinheiro. O AskAway User não faz chamadas de rede.
-- Plataformas: os passos de shell foram verificados só no Linux.
+- Plataformas: os passos de shell foram verificados só no Linux, exceto o passo 1, também verificado no macOS.
 - `${CLAUDE_PLUGIN_ROOT}` é a pasta do plugin `askaway` instalado, a que os ganchos e a skill usam; num shell, defina-a você mesmo antes dos comandos. Ache a pasta com `claude plugin list`: a linha `Read from:` sob `askaway-user@keepglide`. Cada comando leva o próprio `ASKAWAY_HOME`, então a pasta de teste nunca toca a pasta de estado real.
 
 | # | Passo | Rodar | Expect |
 |---|---|---|---|
-| 1 | Verificar o Python 3.12 ou mais novo | `python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))'` | Código de saída 0. O código 1 quer dizer Python anterior a 3.12: pare e informe. |
+| 1 | Verificar o `python3` e um Python 3.12 ou mais novo | `command -v python3 && (for python in python3 python3.12 python3.13 python3.14; do "$python" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null && exit 0; done; exit 1)` | Código de saída 0. Outro código quer dizer que falta o `python3` ou que não há Python 3.12 ou mais novo no `PATH`; a não ser que exista `python3.12`, `python3.13` ou `python3.14` em `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin` ou `~/.local/bin`, pare e informe. |
 | 2 | Verificar o Claude Code | `claude --version` | Imprime uma versão e `(Claude Code)`; código de saída 0. |
 | 3 | 🧑 Adicionar o marketplace | `claude plugin marketplace add KeepGlide/claude-plugins` | Código de saída 0; `claude plugin marketplace list` mostra `keepglide`. |
 | 4 | 🧑 Instalar o plugin | `claude plugin install askaway-user@keepglide` | Código de saída 0; `claude plugin list` mostra `askaway-user@keepglide`. |
@@ -345,7 +345,7 @@ O cartão abre com o título, a Urgência (na cor do seu grau, quando `urgency_l
 3. **Explicação antes da pergunta:** as seções preenchidas, como parágrafos simples sem título: o texto de **O que é** (`what`) e depois o de **O problema** (`problem`). Depois, o bloco **Detalhes do AskAway User:** (com o logo), recolhido por padrão atrás do seu botão: **🔁 Analogia** (`analogy`), **💡 Por que A** (`why`; a letra é a chave recomendada), **↩️ Como desfazer** (`undo`), **🛠️ Como** (`how`), **🎁 O que ganhamos** (`gains`), **⚖️ O que perdemos** (`losses`) e **🧭 Contexto e origem** (`context`) por último. O bloco não tem borda: fica sobre o preenchimento de mensagem do usuário do próprio tema (`userMessageBackground`), então segue os temas claro, escuro e automático. Os títulos das seções vão em negrito.
 4. **A pergunta:** o texto da pergunta, em negrito. Sempre presente.
 5. **Linha de estado:** discreta, logo abaixo da pergunta: o que o agente faz agora e o que acontece se ninguém responder: `Na opção A desde 14:05. Escolha outra opção para trocar; sem resposta, fica a opção A.`, ou `Pausado desde 14:05, esperando a sua resposta.` para uma pergunta que pausa (risco `high` no `auto`, qualquer uma no `strict`). A hora leva também a data, como em `Na opção A desde 17/10 14:05`, quando a pergunta foi feita em um dia anterior.
-6. **As opções:** cada uma é um botão de largura total, `A · Rótulo`, com `(Recomendada)` depois do rótulo da recomendada. Embaixo, uma linha `└ troca · aderência 88` (a aderência é a estimativa do agente), depois **O que acontece** (`does`), **Prós** (`pros`) e **Contras** (`cons`), que aparecem de uma vez. A opção escolhida é o botão preenchido; a recomendada fica em negrito até ser escolhida. A última é **Outra…**, com a letra depois da última opção (`C · Outra…` com duas opções).
+6. **As opções:** cada uma fica no próprio cartão de bordas arredondadas, a recomendada desenhada primeiro e as demais por aderência, da maior para a menor (sem aderência por último); as letras e teclas de atalho continuam como o agente escreveu. No cartão, um botão de largura total, `A · Rótulo`, com `(Recomendada)` depois do rótulo da recomendada. Embaixo, uma linha `└ troca · aderência 88` (a aderência é a estimativa do agente), depois **O que acontece** (`does`), **Prós** (`pros`) e **Contras** (`cons`), que aparecem de uma vez. A opção escolhida é o botão preenchido; a recomendada fica em negrito até ser escolhida. A última é **Outra…**, com a letra depois da maior letra de opção (`C · Outra…` com duas opções).
 7. **A linha de navegação:** um separador, depois **← Voltar** (apagado na primeira pergunta), **Próxima →** (em todas, menos na última), ou na última **Enviar tudo (N)** (veja o passo 6 acima).
 
 A CLI exige `what`, `problem`, `analogy`, `context`, `why`, `how`, `gains`, `losses`, `urgency`, `undo` e `risk`, e para cada opção `tradeoff`, `does`, `pros` e `cons`, então todo cartão registrado por ela traz todos. Nomes que o agente escreveu como comandos de barra ou entre crases ficam em negrito. A cor de destaque não é usada no texto: as seções de explicação ficam sobre o fundo do próprio cartão, sem preenchimento.
@@ -375,7 +375,7 @@ Uma configuração, comum a todas as sessões desta máquina, diz o que acontece
 ### Teclas
 
 - Cada botão de opção mostra a sua letra e responde a ela em minúscula: `a` escolhe A, `b` escolhe B, e assim por diante, no terminal e no desktop.
-- **Outra…** usa a letra depois da última opção (`c` com duas opções, mostrada como `C · Outra…`).
+- **Outra…** usa a letra depois da maior letra de opção (`c` com duas opções, mostrada como `C · Outra…`).
 - Voltar e Próxima usam `z` e `x` no terminal, e `p` e `f` no desktop; `w` é a reserva depois delas, usada quando uma opção já usa essas letras. No terminal, os rótulos mostram a letra: `← Voltar (z)` e `Próxima → (x)`. Enviar tudo não tem tecla de atalho: uma resposta enviada não se desfaz, então nenhuma letra a envia. Vá até **Enviar tudo** com Tab e aperte Enter.
 - Não há tecla `e`: o botão de detalhes fica no anel de foco, sem tecla de atalho. Uma letra que uma das opções do cartão usa é pulada, e as teclas passam para as próximas letras livres da mesma lista.
 - Para ditado, diga uma tecla de navegação pela sua letra: `p` (Voltar) ou `f` (Próxima) no desktop.
@@ -404,7 +404,8 @@ No desktop, a marca da KeepGlide fica ao lado do contador e ao lado de **Enviar 
 | Idioma | `auto`: o locale. Decide a primeira variável definida entre `LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`; um valor que começa com `pt` é português, qualquer outro é inglês | `/askaway lang pt-BR`, `/askaway lang en` ou `/askaway lang auto` |
 | Modo de captura | `auto` | `/askaway mode strict`, `auto` ou `off`, ou o bloco **Novas perguntas** do painel (guardado em `mode.json` na pasta de estado) |
 | Quem respondeu | O painel assina com o nome que você deu; a CLI usa `ASKAWAY_WHO` quando tem um nome, senão o nome do usuário do sistema, senão `unknown` | `/askaway who <nome>` (painel), variável de ambiente `ASKAWAY_WHO` (CLI). Cada resposta grava isso em `who`, e `status`, `list` e `export` mostram o campo. O nome é **declarado**, não verificado: quem digita um nome assina com ele |
-| Janela de limpeza | 30 dias | Variável de ambiente `ASKAWAY_PRUNE_DAYS`, em dias inteiros; `0` remove de uma vez os itens entregues e expirados |
+| Janela de limpeza | 2 dias | Variável de ambiente `ASKAWAY_PRUNE_DAYS`, em dias inteiros; `0` remove de uma vez os itens entregues e expirados |
+| Itens fechados mantidos | 30 | Variável de ambiente `ASKAWAY_KEEP_CLOSED`, ou `prune --keep`; os mais antigos vão para `archive/` |
 
 ## 🧠 Como os agentes registram perguntas
 
@@ -466,7 +467,7 @@ Todo comando imprime uma linha JSON, exceto `export`, que imprime o seu document
 | `list [--open or --answered] [--since <when>]` | Lista as perguntas com o estado. `--since` precisa de `--answered` e mantém as respostas dadas desde `<quando>`. `--open` marca com `ended` e `ended_reason` a pergunta que não pode mais ser respondida (`chat` quando você a respondeu no chat, `session` quando a sessão dela terminou). `--table` imprime uma tabela alinhada. |
 | `wait <id> [--timeout 110] [--strict]` | Consulta a cada 0,5 s até a resposta existir, e então imprime `"status": "answered"` com a chave, ou `"status": "timeout"` quando os segundos acabam. `--strict` sai com 0 quando respondida ou entregue, 2 no timeout e 1 num erro ou em qualquer outro estado, como `expired` ou `damaged`; sem ele, a saída é 0. Um id desconhecido sai com 1 de qualquer modo. |
 | `export [--since <when>] [--format json, jsonl or csv]` | Grava cada pergunta com a sua resposta, da mais nova para a mais antiga. `--since` mantém as perguntas feitas desde `<quando>`. |
-| `prune [--days N] [--dry-run]` | Remove itens entregues e expirados mais antigos que N dias. O padrão é `ASKAWAY_PRUNE_DAYS`, senão 30. Com `--dry-run`, imprime os ids que removeria (`would_remove_ids`) e não remove nada. Seja qual for N, também remove arquivos `q/` danificados, respostas ilegíveis sem marca de entrega e respostas órfãs. Também remove uma pergunta retirada que não tem pausa, com a marca `w/`, seja qual for N; uma com pausa é mantida. `--id <id>` remove uma pergunta aberta cuja sessão já terminou, com os seus arquivos; `--id <id> --force` remove também uma cuja sessão não tem marca de fim. `--strict` sai com 1 numa recusa de `--id`. |
+| `prune [--days N] [--keep K] [--dry-run]` | Remove itens entregues e expirados mais antigos que N dias ou além dos K mais novos, e grava cada um no arquivo mensal antes. Os padrões são `ASKAWAY_PRUNE_DAYS`, senão 2, e `ASKAWAY_KEEP_CLOSED`, senão 30. Um item que uma sessão ainda espera fica pelo menos 30 dias. Com `--dry-run`, imprime os ids que removeria (`would_remove_ids`) e não remove nada. Seja qual for N, também remove arquivos `q/` danificados, respostas ilegíveis sem marca de entrega e respostas órfãs. Também remove uma pergunta retirada que não tem pausa, com a marca `w/`, seja qual for N; uma com pausa é mantida. `--id <id>` remove uma pergunta aberta cuja sessão já terminou, com os seus arquivos; `--id <id> --force` remove também uma cuja sessão não tem marca de fim. `--strict` sai com 1 numa recusa de `--id`. |
 
 O estado `damaged` quer dizer que o arquivo da pergunta não lê como objeto JSON; `damaged answer` quer dizer que o arquivo da resposta não lê, então a pergunta está respondida, mas a chave é desconhecida. As colunas do CSV de `export --format csv` são `asked_at`, `project`, `title`, `recommended`, `answered_key`, `label`, `who`, `by`, `answered_at`, `delivered` e `id`.
 
@@ -499,7 +500,8 @@ python3 "<askaway>/scripts/askaway.py" wait <id> --timeout 110 --strict
 ├── draft.json    as escolhas do assistente, compartilhadas por todas as sessões da pasta
 ├── cleared.json  as linhas do Histórico que um Limpar histórico ocultou, compartilhadas por todas as sessões da pasta
 ├── foreign_check quando as respostas não lidas de outras sessões foram conferidas por último (a data de modificação), no máximo uma vez por minuto
-└── last_prune    quando a última limpeza rodou (a data de modificação)
+├── last_prune    quando a última limpeza rodou (a data de modificação)
+└── archive/      o que a limpeza removeu, um <AAAA-MM>.jsonl por mês
 ```
 
 As gravações passam antes por um arquivo oculto `.<nome>.<hex>.tmp` e depois são renomeadas no lugar. Uma resposta é publicada com um link exclusivo, então só a primeira gravada fica. A limpeza remove os arquivos `.tmp` antigos.
@@ -521,7 +523,7 @@ A pasta de estado pertence a um usuário, e todas as sessões do Claude Code que
 - **Registros de sessão do Claude Desktop:** a cada `ask`, lê os registros `$XDG_CONFIG_HOME/Claude/claude-code-sessions/*/*/local_*.json` (`~/.config` quando `XDG_CONFIG_HOME` não está definido; no macOS, em `~/Library/Application Support`) para achar a sessão e a família do Desktop da sessão que perguntou.
 - **Marcadores de liberação do Claude Desktop:** `deliver` procura `<sessão>.desktop-released.json` em qualquer pasta de projeto (uma varredura por execução de `deliver`), para fechar as respostas de uma sessão que o Claude Desktop liberou.
 - **Painel (mod):** lê `q/`, `a/` e `d/`; grava respostas só pela CLI (`answer --by panel`); na pasta de estado grava o modo de captura (`mode.json`, pelos botões do painel ou pelo `/askaway mode`), `draft.json` e `cleared.json` (com uma pasta `draft.lock` em volta de cada gravação do rascunho), uma marca de entrega `d/<id>.json` com `via: "prompt"` para cada resposta que entrega a uma sessão, e um arquivo em `panel-tokens/` para cada token do painel que emite; as chaves do armazenamento dele são `lang`, `who`, `quiet` e `cleared`.
-- **Limpeza:** no máximo uma vez por dia, `deliver` remove itens fechados (entregues ou expirados) resolvidos há mais de `ASKAWAY_PRUNE_DAYS` dias (padrão 30), uma pergunta retirada sem pausa seja qual for a janela, e arquivos temporários antigos.
+- **Limpeza:** no máximo uma vez por dia, `deliver` remove itens fechados (entregues ou expirados) resolvidos há mais de `ASKAWAY_PRUNE_DAYS` dias (padrão 2) ou além dos `ASKAWAY_KEEP_CLOSED` mais novos (padrão 30), depois de gravar cada um em `archive/`, uma pergunta retirada sem pausa seja qual for a janela, e arquivos temporários antigos.
 - **A CLI e os ganchos gravam só dentro da pasta de estado.** Cada arquivo é gravado primeiro num arquivo temporário e depois renomeado. Nada é enviado pela rede, e nada é gravado nos seus projetos ou transcrições.
 
 ## 🧾 Decisões
@@ -562,11 +564,11 @@ As escolhas por trás do comportamento do AskAway User, agrupadas por área. Cad
 | Uma linha JSON por comando; um erro de uso sempre sai com 1; `--strict` é opcional (1 num pedido de correção ou erro, 2 num timeout de `wait`). | Códigos de saída por padrão | Os scripts recebem uma resposta estável, e códigos de saída quando pedem. | [beta.7](CHANGELOG.md#040-beta7---2026-10-17) |
 | `<cmd> --help` imprime uma linha JSON de uso e sai com 0. | Ajuda só no nível de cima | Cada comando se explica no mesmo formato. | [beta.30](CHANGELOG.md#040-beta30---2026-10-20) |
 | `list` e `status` aceitam `--table`, em 80 colunas; JSON continua o padrão. | Só JSON; uma tabela sem limite | Uma visão legível no terminal. | [beta.30](CHANGELOG.md#040-beta30---2026-10-20), [beta.32](CHANGELOG.md#040-beta32---2026-10-21) |
-| Abaixo do Python 3.12, toda chamada, ganchos incluídos, imprime um erro JSON no stderr e sai com 0. | Uma saída diferente de zero | Escolha da dona; o custo está em [Limites](#-limites). | [beta.32](CHANGELOG.md#040-beta32---2026-10-21) |
+| Iniciada abaixo do Python 3.12, toda chamada, ganchos incluídos, se reinicia em `python3.12`, `python3.13` ou `python3.14`; sem nenhum, imprime um erro JSON no stderr e sai com 0. | Uma saída diferente de zero, ou uma versão nomeada em cada comando de gancho | O macOS vem com um `python3` mais antigo, e o painel também chama `python3`. Sair com 0 é escolha da dona; o custo está em [Limites](#-limites). | [beta.32](CHANGELOG.md#040-beta32---2026-10-21), [3.2.0](CHANGELOG.md#320---2026-12-24) |
 | `export` continua um histórico completo para auditoria, sem `--redact`. | Um `--redact` opcional | A exportação é o histórico guardado para auditoria. | 2026-10-19 |
 | A exportação CSV põe um apóstrofo no começo das células que começam com `=`, `+`, `-`, `@`, tab ou CR. | Proteger só `=`, `@` e tab | Mais seguro abrir numa planilha. | [beta.15](CHANGELOG.md#040-beta15---2026-10-18) |
 | `prune --id <id> --force` é o modo próprio do usuário para uma pergunta cuja sessão não tem marca de fim; o guarda de Bash o nega ao agente. | Remover só pelo Desktop | Uma sessão de terminal nunca grava marca de fim. | [beta.30](CHANGELOG.md#040-beta30---2026-10-20) |
-| A retenção é de 30 dias (`ASKAWAY_PRUNE_DAYS`), contada do fechamento, nunca da pergunta. | Contar a partir da pergunta | Um item não entregue nunca pode ser limpo. | [beta.7](CHANGELOG.md#040-beta7---2026-10-17) |
+| A retenção é de 2 dias (`ASKAWAY_PRUNE_DAYS`) e dos 30 itens fechados mais novos, contada do fechamento, nunca da pergunta. | Contar a partir da pergunta | Um item não entregue nunca pode ser limpo. | [beta.7](CHANGELOG.md#040-beta7---2026-10-17) |
 | Respostas não lidas expiram depois de 7 dias; a sessão que perguntou recebe uma linha `Expired unread` e a execução de outra sessão não fecha o vencimento. Um recuo do relógio nunca estende isso, um salto do relógio pula a limpeza daquele ciclo, e não há uma segunda referência de tempo. | Uma segunda referência de tempo | Simples, com o resíduo documentado. | [beta.30](CHANGELOG.md#040-beta30---2026-10-20), [beta.32](CHANGELOG.md#040-beta32---2026-10-21) |
 | Cada resposta registra `who`: `ASKAWAY_WHO`, senão o usuário do sistema, senão `unknown`; o painel pergunta o nome uma vez; o nome é declarado, não verificado. | Uma identidade verificada | Uma ferramenta de um só usuário, com rótulo honesto. | [beta.7](CHANGELOG.md#040-beta7---2026-10-17), [beta.11](CHANGELOG.md#040-beta11---2026-10-18) |
 
@@ -703,9 +705,9 @@ O que o AskAway User não faz ou não consegue garantir. As limitações que tê
 
 **Ambiente e plataforma**
 
-- **Python 3.12 ou mais novo.** Abaixo dele, toda chamada e todo gancho imprimem um erro de versão no stderr e saem com 0, então a pausa e o guarda de Bash e de arquivos não seguram nada.
+- **Python 3.12 ou mais novo.** Se nenhum for encontrado (veja [Pré-requisitos](#-pré-requisitos)), toda chamada e todo gancho imprimem um erro de versão no stderr e saem com 0, então a pausa e o guarda de Bash e de arquivos não seguram nada.
 - **Claude Code 2.1.295 ou mais recente.** O guarda de pausa só bloqueia uma chamada no próprio timeout ou queda pelo `"onFailure": "block"`; num Claude Code mais antigo, um guarda de pausa que estoura o tempo ou cai deixa a chamada passar.
-- **POSIX e Linux.** A CLI precisa de POSIX (travas `fcntl`). Desde a 1.1.3, as chamadas de shell do painel usam opções POSIX ou documentadas pelo BSD, mas só o Linux foi testado. No macOS só a busca da sessão do Desktop pela CLI é coberta por testes; o Windows não é tratado.
+- **POSIX e Linux.** A CLI precisa de POSIX (travas `fcntl`). Desde a 1.1.3, as chamadas de shell do painel usam opções POSIX ou documentadas pelo BSD. As duas suítes rodaram no Linux e num Mac Intel; o painel não foi conferido visualmente no macOS. O Windows não é tratado.
 - **Os grupos do Desktop** são lidos só do caminho de configuração do Linux ou de `ASKAWAY_DESKTOP_CONFIG`. O formato é o do próprio Desktop, privado e sem documentação, e um arquivo acima de 4 MiB mantém os últimos grupos lidos.
 
 <details>
@@ -722,9 +724,9 @@ O que o AskAway User não faz ou não consegue garantir. As limitações que tê
 | Guarda de Bash | 64 níveis de aninhamento; um comando com mais de 64K caracteres é negado |
 | `--table` | 80 colunas |
 | TTL de resposta não lida | 7 dias |
-| Limpeza | 30 dias por padrão (`ASKAWAY_PRUNE_DAYS`), no máximo uma vez por dia; os arquivos de token saem depois de um dia |
+| Limpeza | 2 dias e os 30 itens fechados mais novos por padrão (`ASKAWAY_PRUNE_DAYS`, `ASKAWAY_KEEP_CLOSED`), no máximo uma vez por dia; os itens removidos são arquivados; os arquivos de token saem depois de um dia |
 | Token do painel | Uso único, no máximo 120 s de idade |
-| Painel | Consulta a cada 5 s; reconfere sessões encerradas no máximo a cada 30 s; trava de 350 ms numa repetição do mesmo movimento; entrega a uma sessão ociosa respostas com pelo menos 5 s |
+| Painel | Consulta a cada 15 s; reconfere sessões encerradas no máximo a cada 30 s; trava de 350 ms numa repetição do mesmo movimento; entrega a uma sessão ociosa respostas com pelo menos 5 s |
 | Execuções do painel | 5 s por operação de arquivo; 10 s por execução da CLI (`list`, `prune`, `answer`); uma execução que estoura o tempo mostra o aviso de falha, desfaz o apagamento do cartão e mantém a escolha |
 | Fade do cartão | Ignorado após 60 s: um fade mais antigo não apaga o cartão nem recusa um clique |
 | `wait` | Consulta a cada 0,5 s; timeout padrão de 110 s |
@@ -766,6 +768,8 @@ Relate uma vulnerabilidade em privado, não numa issue pública. [SECURITY.md](S
 | Sem botão na faixa e sem aviso | Nenhuma pergunta está aberta, ou esta versão do Claude Code não carrega mods | Rode `/askaway`. Se não estiver disponível, confira a versão do Claude Code (veja Pré-requisitos). |
 | A CLI imprime `"action": "refile"` com um `error` | A entrada é inválida ou está incompleta, por exemplo falta um campo, `fit` não é um inteiro de 0 a 100, ou há menos de duas opções | Complete os campos citados em `error` e registre a pergunta de novo. |
 | A CLI imprime `"error": "internal error"` | Falha interna; nada foi registrado | Pare se `action` for `pause`; senão, siga com a opção recomendada e informe o texto do erro. |
+| A CLI ou um gancho imprime `askaway needs Python 3.12 or newer` | Nenhum Python 3.12 ou mais novo roda como `python3`, e nenhum `python3.12`, `python3.13` ou `python3.14` foi encontrado | Instale um deles no seu `PATH` ou numa das pastas de [Pré-requisitos](#-pré-requisitos). |
+| Toda chamada de ferramenta é negada depois de uns 5 s de espera, com um `python3` mais antigo | Um `python3.12`, `python3.13` ou `python3.14` achado primeiro trava, então o guarda de pausa estoura o tempo | Rode cada um com `--version` num terminal e conserte o que trava ou tire-o do seu `PATH`. |
 | O painel está no idioma errado | As variáveis de locale dizem outra coisa | Rode `/askaway lang en` ou `/askaway lang pt-BR`. |
 | Uma resposta nunca chega à sessão | A sessão ainda não leu, ou a resposta expirou sem ser lida depois de 7 dias | Confira com `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/askaway.py" status <id>`; a linha de estado no painel mostra o estado da entrega. |
 | A CLI imprime `"error": "answer refused: ..."` | Uma resposta `cli` a uma pergunta de outra sessão, ou a partir de um shell sem id de sessão | Responda pelo painel do AskAway User, ou pela sessão que perguntou. |
@@ -776,7 +780,7 @@ Nenhuma issue aberta traz o rótulo `bug` em 2026-11-20 (`gh issue list -R KeepG
 
 - **O Windows não é tratado.** A pasta de sessões do Claude Desktop é `$XDG_CONFIG_HOME/Claude/claude-code-sessions` (padrão `~/.config`) no Linux e `~/Library/Application Support/Claude/claude-code-sessions` no macOS (`desktop_sessions_root`, `scripts/askaway.py`), então no Windows ela aponta para uma pasta que o Claude Desktop não usa. Isso não foi testado lá. Contorno: nenhum.
 - **Grupos do Desktop no macOS podem precisar do caminho da configuração.** O caminho padrão da configuração é `~/.config/Claude/claude_desktop_config.json` em todas as plataformas (`desktopConfigPathOf`, `hooks/register.tsx`). Se os grupos do Desktop faltarem no macOS, defina `ASKAWAY_DESKTOP_CONFIG` com o caminho do arquivo de configuração. As perguntas continuam agrupadas por família ou projeto.
-- **O painel no macOS não foi conferido à mão.** Desde a 1.1.3, as gravações de estado e a checagem de trava usam opções POSIX ou documentadas pelo BSD, e os testes simulam o shell no Linux. Uma trava que uma janela deixou para trás é removida depois de cerca de um minuto no macOS e de dois minutos no Linux, então os salvamentos do rascunho podem esperar esse tempo; as escolhas ficam pendentes até lá. Contorno: nenhum.
+- **O painel no macOS não foi conferido à mão.** Desde a 1.1.3, as gravações de estado e a checagem de trava usam opções POSIX ou documentadas pelo BSD, e os testes do mod simulam o shell. Uma trava que uma janela deixou para trás é removida depois de cerca de um minuto no macOS e de dois minutos no Linux, então os salvamentos do rascunho podem esperar esse tempo; as escolhas ficam pendentes até lá. Contorno: nenhum.
 - **API de acesso antecipado.** A API de mods muda entre as versões do Claude Code, então um Claude Code mais novo pode mudar o painel antes de o AskAway User acompanhar. Contorno: fique no Claude Code 2.1.296, que foi testado, ou volte a uma versão com tag ([Fixar e voltar a versão](#fixar-e-voltar-a-versão)).
 - **Um script sem sessão não pode ser pausado.** Nada segura essa execução, então o script dela precisa esperar a resposta por conta própria. Contorno: [Por um script fora do Claude Code](#-por-um-script-fora-do-claude-code).
 - **O guarda de Bash é um desestímulo.** Ele nega `askaway.py answer` na chamada de Bash do próprio agente, mas a chamada de CLI do painel não é uma chamada de ferramenta, e o hook não a vê. A CLI também confia em `CLAUDE_CODE_SESSION_ID`, e um processo do mesmo usuário que consiga gravar a pasta de estado pode gerar um token do painel ([SECURITY.md](SECURITY.md#known-limits)). Contorno: um login por pasta de estado.
@@ -790,10 +794,10 @@ Encontrou um? [Abra uma issue](https://github.com/KeepGlide/askaway-user/issues/
 
 | Categoria | Testes |
 |---|---|
-| Mod (TypeScript), `plugins/askaway-user/tests/` | 653 |
-| CLI e ganchos (Python), `plugins/askaway-user/scripts/tests/` | 2272 |
+| Mod (TypeScript), `plugins/askaway-user/tests/` | 659 |
+| CLI e ganchos (Python), `plugins/askaway-user/scripts/tests/` | 2350 |
 
-As contagens vêm de uma execução de `claude plugin test plugins/askaway-user` (653 passaram) e de `python3 -m pytest tests -q` em `plugins/askaway-user/scripts` (2272 passaram), ambas em 2026-11-28 sobre a árvore da versão 3.0.0.
+As contagens são os testes de `claude plugin test plugins/askaway-user` (659 passaram) e os testes coletados por `python3 -m pytest tests --collect-only -q` em `plugins/askaway-user/scripts` (2350; a execução teve 2349 aprovados e 1 pulado), ambas em 2026-12-24 sobre a árvore da versão 3.2.0, num Mac Intel.
 
 ## 🔧 Desenvolvimento
 
@@ -871,6 +875,8 @@ As mudanças de cada versão estão em [CHANGELOG.md](CHANGELOG.md), no formato 
 | 2.4.0 | 2026-11-25 | O tipo de execução para scripts fora do Claude Code e a detecção de ambiente dele saem; uma pergunta sem sessão assume `main`, e as entradas guardadas do tipo removido continuam legíveis. |
 | 2.4.1 | 2026-11-27 | O guarda não nega mais, como resposta digitada no shell, a execução de um script de subagente a partir de uma pasta guardada numa variável do shell. |
 | 3.0.0 | 2026-11-28 | Modo de captura: `strict`, `auto` (o padrão) ou `off` para perguntas novas, definido pelo painel ou com `/askaway mode`. O `off` não registra nada, e o diálogo nativo de perguntas passa. O modo ausente foi removido: o modo de captura é a única chave, e fora do `off` toda pergunta nativa vai para o painel. |
+| 3.1.0 | 2026-12-05 | Perguntas fechadas saem depois de 2 dias ou além das 30 mais novas e vão para um arquivo mensal; o painel consulta a cada 15 s. Publicada sem entrada no CHANGELOG na época. |
+| 3.2.0 | 2026-12-24 | O script se reinicia num Python mais novo quando o `python3` é anterior ao 3.12, como no macOS; cada opção vira um cartão próprio, a recomendada primeiro e as demais por aderência; o guarda lê `..` dos dois jeitos. |
 
 ## 🤝 Contribuição
 

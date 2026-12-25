@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import runpy
 import stat
 import subprocess
 import sys
@@ -35,6 +36,8 @@ def home(tmp_path, monkeypatch):
     state = tmp_path / "inbox"
     monkeypatch.setenv("ASKAWAY_HOME", str(state))
     monkeypatch.setenv("ASKAWAY_WHO", WHO)
+    monkeypatch.delenv("ASKAWAY_PRUNE_DAYS", raising=False)  # the real 2-day default
+    monkeypatch.delenv("ASKAWAY_KEEP_CLOSED", raising=False)
     monkeypatch.setenv("ASKAWAY_DESKTOP_SESSIONS", str(tmp_path / "desktop"))
     monkeypatch.setenv("ASKAWAY_PROJECTS", str(tmp_path / "projects"))
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
@@ -2242,9 +2245,9 @@ def test_prune_counts_an_expired_item_from_its_answer_not_its_question(home, clo
 
 # ---- retention window --------------------------------------------------
 
-def test_prune_days_defaults_to_30_without_the_env_var(monkeypatch):
+def test_prune_days_defaults_to_2_without_the_env_var(monkeypatch):
     monkeypatch.delenv("ASKAWAY_PRUNE_DAYS", raising=False)
-    assert askaway.prune_days() == 30
+    assert askaway.prune_days() == 2
 
 
 @pytest.mark.parametrize("value", ["0", "7", " 90 "])
@@ -2254,9 +2257,9 @@ def test_prune_days_reads_a_whole_number_from_the_env_var(value, monkeypatch):
 
 
 @pytest.mark.parametrize("value", ["", "-1", "1.5", "abc", "7d", "1000000", "٧"])
-def test_prune_days_falls_back_to_30_on_an_invalid_value(value, monkeypatch):
+def test_prune_days_falls_back_to_2_on_an_invalid_value(value, monkeypatch):
     monkeypatch.setenv("ASKAWAY_PRUNE_DAYS", value)
-    assert askaway.prune_days() == 30
+    assert askaway.prune_days() == 2
 
 
 def test_env_var_sets_the_default_window_of_the_prune_command(home, clock, capsys, monkeypatch):
@@ -2315,10 +2318,196 @@ def test_zero_day_window_never_prunes_an_undelivered_or_unexpired_item(home, clo
     assert cli(capsys, "prune") == {"removed": 0, "removed_ids": []}
     assert (home / "q" / f"{open_item}.json").exists()
     assert (home / "a" / f"{answered}.json").exists()
-    clock["ms"] = base + 8 * DAY_MS
+    clock["ms"] = base + 8 * DAY_MS  # expired, but its lapse line is still owed to its session: the 30-day floor holds it
+    assert cli(capsys, "prune") == {"removed": 0, "removed_ids": []}
+    assert (home / "a" / f"{answered}.json").exists()
+    clock["ms"] = base + 31 * DAY_MS
     assert cli(capsys, "prune") == {"removed": 1, "removed_ids": [answered]}
     assert (home / "q" / f"{open_item}.json").exists()
     assert not (home / "q" / f"{answered}.json").exists()
+
+
+# ---- closed-item cap and the archive -----------------------------------
+
+PRUNE_BASE_MS = 1_000_000_000_000
+
+
+def delivered_items(capsys, monkeypatch, clock: dict, count: int, start: int = PRUNE_BASE_MS) -> list[str]:
+    """Answered and delivered items, one minute apart in settled time from start, oldest first."""
+    items = []
+    for number in range(count):
+        clock["ms"] = start + number * 60_000
+        item = ask_item(capsys, title=f"item {number}")
+        cli(capsys, "answer", item, "A")
+        run_hook(capsys, monkeypatch, "deliver", deliver_event())
+        items.append(item)
+    return items
+
+
+def archive_rows(home: Path, ms: int) -> list[dict]:
+    """The rows of the archive file of the month that holds the UTC time ms."""
+    month = datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m")
+    path = home / "archive" / f"{month}.jsonl"
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+@pytest.mark.parametrize("value", ["0", "1", " 45 "])
+def test_keep_closed_reads_a_whole_number_from_the_env_var(value, monkeypatch):
+    monkeypatch.setenv("ASKAWAY_KEEP_CLOSED", value)
+    assert askaway.keep_closed() == int(value)
+
+
+@pytest.mark.parametrize("value", ["", "-1", "1.5", "abc", "30x", "1000000"])
+def test_keep_closed_falls_back_to_30_on_an_invalid_value(value, monkeypatch):
+    monkeypatch.setenv("ASKAWAY_KEEP_CLOSED", value)
+    assert askaway.keep_closed() == 30
+
+
+def test_keep_closed_defaults_to_30_without_the_env_var(monkeypatch):
+    monkeypatch.delenv("ASKAWAY_KEEP_CLOSED", raising=False)
+    assert askaway.keep_closed() == askaway.DEFAULT_KEEP_CLOSED == 30
+
+
+def test_the_default_window_of_2_days_removes_a_delivered_item_after_2_days(home, clock, capsys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    monkeypatch.delenv("ASKAWAY_PRUNE_DAYS", raising=False)
+    items = delivered_items(capsys, monkeypatch, clock, 1)
+    clock["ms"] = PRUNE_BASE_MS + 1 * DAY_MS
+    assert cli(capsys, "prune") == {"removed": 0, "removed_ids": []}
+    clock["ms"] = PRUNE_BASE_MS + 3 * DAY_MS
+    assert cli(capsys, "prune") == {"removed": 1, "removed_ids": items}
+
+
+def test_prune_keeps_the_newest_30_closed_items_and_removes_the_rest(home, clock, capsys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    items = delivered_items(capsys, monkeypatch, clock, 32)
+    clock["ms"] = PRUNE_BASE_MS + 40 * 60_000  # every item is inside the window: only the cap can remove one
+    result = cli(capsys, "prune", "--days", "999")
+    assert result["removed"] == 2
+    assert sorted(result["removed_ids"]) == sorted(items[:2])
+    assert all((home / "q" / f"{item}.json").exists() for item in items[2:])
+
+
+def test_the_cap_never_counts_or_removes_an_open_or_undelivered_item(home, clock, capsys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    items = delivered_items(capsys, monkeypatch, clock, 30)
+    clock["ms"] = PRUNE_BASE_MS + 40 * 60_000
+    open_item = ask_item(capsys, title="still open")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "other-session")  # asked by another session: no deliver of SESSION reads it
+    answered = ask_item(capsys, title="answered, not delivered")
+    cli(capsys, "answer", answered, "A")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    assert cli(capsys, "prune", "--days", "999") == {"removed": 0, "removed_ids": []}
+    assert (home / "q" / f"{open_item}.json").exists()
+    assert (home / "a" / f"{answered}.json").exists()
+    late = delivered_items(capsys, monkeypatch, clock, 1, start=PRUNE_BASE_MS + 40 * 60_000)[0]  # newest: the oldest goes
+    assert cli(capsys, "prune", "--days", "999") == {"removed": 1, "removed_ids": [items[0]]}
+    assert (home / "d" / f"{late}.json").exists()
+
+
+def test_env_var_sets_the_closed_item_cap_of_the_prune_command(home, clock, capsys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    monkeypatch.setenv("ASKAWAY_KEEP_CLOSED", "1")
+    items = delivered_items(capsys, monkeypatch, clock, 3)
+    clock["ms"] = PRUNE_BASE_MS + 10 * 60_000
+    assert sorted(cli(capsys, "prune", "--days", "999")["removed_ids"]) == sorted(items[:2])
+
+
+def test_keep_flag_overrides_the_env_var_of_the_prune_command(home, clock, capsys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    items = delivered_items(capsys, monkeypatch, clock, 3)
+    clock["ms"] = PRUNE_BASE_MS + 10 * 60_000
+    assert cli(capsys, "prune", "--days", "999", "--keep", "2") == {"removed": 1, "removed_ids": [items[0]]}
+
+
+def test_an_unclaimed_ttl_lapse_outlives_the_2_day_window_and_the_cap_until_30_days(home, clock, capsys, monkeypatch):
+    # The asking session has not run since its answer lapsed: no d/ marker yet, so its lapse line is still owed.
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "asking-session")
+    clock["ms"] = PRUNE_BASE_MS
+    lapsed = ask_item(capsys, title="answered, never read")
+    cli(capsys, "answer", lapsed, "A")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    clock["ms"] = PRUNE_BASE_MS + 10 * DAY_MS  # past the 7-day TTL and the 2-day window
+    assert cli(capsys, "status", lapsed)["status"] == "expired"
+    assert cli(capsys, "prune", "--keep", "0") == {"removed": 0, "removed_ids": []}
+    assert (home / "a" / f"{lapsed}.json").exists()
+    clock["ms"] = PRUNE_BASE_MS + 31 * DAY_MS
+    assert cli(capsys, "prune") == {"removed": 1, "removed_ids": [lapsed]}
+
+
+def test_a_negative_keep_is_a_usage_error(home, capsys):
+    assert "error" in usage_error(capsys, "prune", "--keep", "-1")
+
+
+def test_prune_archives_each_removed_closed_item_before_removing_it(home, clock, capsys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    (item,) = delivered_items(capsys, monkeypatch, clock, 1)
+    question, answer, delivery = (stored(home, folder, item) for folder in ("q", "a", "d"))
+    clock["ms"] = PRUNE_BASE_MS + 10 * DAY_MS
+    assert cli(capsys, "prune", "--days", "2") == {"removed": 1, "removed_ids": [item]}
+    assert archive_rows(home, clock["ms"]) == [{"id": item, "status": "delivered", "question": question,
+                                                "answer": answer, "delivery": delivery,
+                                                "archived_at": clock["ms"]}]
+    assert not (home / "q" / f"{item}.json").exists()
+
+
+def test_prune_archives_a_withdrawn_question_with_no_delivery_or_answer(home, clock, capsys, monkeypatch):
+    item = ask_from(capsys, monkeypatch, SESSION)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    cli(capsys, "withdraw", "--id", item)
+    question = stored(home, "q", item)
+    assert cli(capsys, "prune", "--days", "0") == {"removed": 1, "removed_ids": [item]}
+    (row,) = archive_rows(home, clock["ms"])
+    assert (row["id"], row["status"], row["question"], row["answer"], row["delivery"]) == (
+        item, "open", question, None, None)
+
+
+def test_an_item_whose_archive_line_cannot_be_written_stays_for_the_next_prune(home, clock, capsys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    (item,) = delivered_items(capsys, monkeypatch, clock, 1)
+    (home / "archive").write_text("a file where the archive folder goes\n", encoding="utf-8")
+    clock["ms"] = PRUNE_BASE_MS + 10 * DAY_MS
+    assert cli(capsys, "prune", "--days", "2") == {"removed": 0, "removed_ids": []}
+    assert (home / "q" / f"{item}.json").exists()
+    assert (home / "d" / f"{item}.json").exists()
+    (home / "archive").unlink()
+    assert cli(capsys, "prune", "--days", "2") == {"removed": 1, "removed_ids": [item]}
+    assert [row["id"] for row in archive_rows(home, clock["ms"])] == [item]
+
+
+def test_prune_dry_run_writes_no_archive_line(home, clock, capsys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    items = delivered_items(capsys, monkeypatch, clock, 1)
+    clock["ms"] = PRUNE_BASE_MS + 10 * DAY_MS
+    assert cli(capsys, "prune", "--days", "2", "--dry-run") == {"dry_run": True, "would_remove_ids": items}
+    assert not (home / "archive").exists()
+
+
+def test_list_and_export_never_read_the_archive_folder(home, clock, capsys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    (archived,) = delivered_items(capsys, monkeypatch, clock, 1)
+    clock["ms"] = PRUNE_BASE_MS + 10 * DAY_MS
+    cli(capsys, "prune", "--days", "2")
+    open_item = ask_item(capsys, title="open")
+    assert [row["id"] for row in cli(capsys, "list")["items"]] == [open_item]
+    assert [row["id"] for row in json.loads(run_text(capsys, "export"))] == [open_item]
+    assert archived not in run_text(capsys, "export")
+
+
+def test_the_daily_prune_archives_a_closed_item_it_removes(home, clock, capsys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    monkeypatch.delenv("ASKAWAY_PRUNE_DAYS", raising=False)
+    (old_done,) = delivered_items(capsys, monkeypatch, clock, 1)
+    clock["ms"] = PRUNE_BASE_MS + 10 * DAY_MS
+    marker = home / "last_prune"
+    marker.write_text("", encoding="utf-8")
+    stale = time.time() - 2 * 86_400
+    os.utime(marker, (stale, stale))
+    pending = ask_item(capsys, title="pending")
+    cli(capsys, "answer", pending, "A")
+    run_hook(capsys, monkeypatch, "deliver", deliver_event())
+    assert not (home / "q" / f"{old_done}.json").exists()
+    assert [row["id"] for row in archive_rows(home, clock["ms"])] == [old_done]
 
 
 # ---- robustness and CLI shape -----------------------------------
@@ -2601,8 +2790,11 @@ def write_chain(home: Path, length: int) -> None:
 
 def test_desktop_root_defaults_to_the_claude_desktop_folder(monkeypatch):
     monkeypatch.delenv("ASKAWAY_DESKTOP_SESSIONS")
-    assert askaway.DESKTOP_SESSIONS_ROOT == Path.home() / ".config" / "Claude" / "claude-code-sessions"
     assert askaway.desktop_sessions_root() == askaway.DESKTOP_SESSIONS_ROOT
+    monkeypatch.setattr(sys, "platform", "linux")  # the folder is chosen at import; test_platform_paths covers macOS
+    linux = runpy.run_path(str(askaway.SCRIPT_PATH), run_name="askaway_linux")
+    assert linux["DESKTOP_SESSIONS_ROOT"] == Path.home() / ".config" / "Claude" / "claude-code-sessions"
+    assert linux["desktop_sessions_root"]() == linux["DESKTOP_SESSIONS_ROOT"]
 
 
 def test_ask_files_the_desktop_family_root_and_titles(home, capsys, monkeypatch):
@@ -2988,20 +3180,117 @@ def test_inbox_head_separates_its_words_with_spaces_or_tabs_only(command, is_all
 
 # ---- interpreter guard and deliver cost ---------------------------------
 
-def test_script_parses_with_python_3_10_grammar():
-    ast.parse(SCRIPT.read_text(encoding="utf-8"), feature_version=(3, 10))
+def test_script_parses_with_python_3_9_grammar():
+    ast.parse(SCRIPT.read_text(encoding="utf-8"), feature_version=(3, 9))
 
 
-@pytest.mark.parametrize("verb", [["status", "x"], ["ask"], ["prune"], ["hook", "deliver"]])
-def test_script_on_an_older_python_prints_one_json_error_to_stderr_and_exits_zero(verb, home):
-    probe = ("import runpy, sys; sys.version_info = (3, 11, 0, 'final', 0); "
-             f"sys.argv = ['askaway.py', *{verb!r}]; runpy.run_path({str(SCRIPT)!r}, run_name='__main__')")
-    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True,
-                          timeout=20, check=False)
+def _run_as_older_python(argv, *, env=None, stdin="", setup=""):
+    """Run the script as Python 3.11 would: the version is patched before its first line."""
+    probe = (f"import os, runpy, sys; sys.version_info = (3, 11, 0, 'final', 0); {setup}"
+             f"sys.argv = ['askaway.py', *{argv!r}]; runpy.run_path({str(SCRIPT)!r}, run_name='__main__')")
+    return subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=60, check=False,
+                          input=stdin, env={**os.environ, **(env or {})})
+
+
+def _program(folder, name, body):
+    folder.mkdir(exist_ok=True)
+    path = folder / name
+    path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def _newer_python(folder, body, name="python3.12"):
+    """A stand-in for a newer Python: asked for its version (python -I ...) it reads all its stdin and names itself."""
+    return _program(folder, name, f'if [ "$1" = -I ]; then /bin/cat > /dev/null; echo "$0"; exit; fi\n{body}')
+
+
+def _assert_one_version_error(proc):
     assert proc.returncode == 0
     assert proc.stdout == ""
     lines = proc.stderr.splitlines()
     assert len(lines) == 1 and "3.12" in json.loads(lines[0])["error"]
+
+
+@pytest.mark.parametrize("verb", [["status", "x"], ["ask"], ["prune"], ["hook", "deliver"]])
+def test_script_on_an_older_python_with_no_newer_one_prints_one_json_error_to_stderr_and_exits_zero(verb, home):
+    _assert_one_version_error(_run_as_older_python(verb, setup="os.access = lambda *_: False; "))
+
+
+def test_script_on_an_older_python_restarts_on_the_newer_one_with_its_arguments_and_stdin(home, tmp_path):
+    _newer_python(tmp_path / "bin", 'printf "%s\\n" "$@"; /bin/cat')
+    proc = _run_as_older_python(["ask", "--json", "a b"], env={"PATH": str(tmp_path / "bin")}, stdin="the event")
+    assert proc.stdout.splitlines() == [str(SCRIPT), "ask", "--json", "a b", "the event"]
+    assert proc.stderr == ""
+
+
+UNUSABLE_PYTHONS = {
+    "a version manager's shim with no version chosen": "echo 'python3.12: command not found' >&2; exit 127",
+    "a program that prints nothing": "exit 0",
+    "a program that prints something else": "echo hello",
+    "a program that names itself and fails": 'echo "$0"; exit 1',
+    "a program that names a file that is not there": "echo /nonexistent/python3.12",
+    "a program that names a folder": "echo /tmp",
+    "a program that prints a NUL byte": "printf '/bin/sh\\000'",
+    "an older Python": 'if [ "$1" = -I ]; then echo; else echo older; fi',
+}
+
+
+@pytest.mark.parametrize("body", UNUSABLE_PYTHONS.values(), ids=UNUSABLE_PYTHONS)
+def test_a_python_3_12_name_that_does_not_run_a_newer_python_gives_way_to_the_next_one(body, home, tmp_path):
+    _program(tmp_path / "unusable", "python3.12", body)
+    _newer_python(tmp_path / "good", "echo good; exit 3")
+    proc = _run_as_older_python(["ask"], env={"PATH": f"{tmp_path / 'unusable'}:{tmp_path / 'good'}"})
+    assert (proc.returncode, proc.stdout.splitlines(), proc.stderr) == (3, ["good"], "")
+
+
+def test_a_newer_python_that_cannot_start_gives_way_to_the_next_one(home, tmp_path):
+    _program(tmp_path / "broken", "python3.12", "").write_bytes(b"\x00 not a program")
+    _newer_python(tmp_path / "good", "echo good")
+    proc = _run_as_older_python(["ask"], env={"PATH": f"{tmp_path / 'broken'}:{tmp_path / 'good'}"})
+    assert proc.stdout.splitlines() == ["good"]
+    assert proc.stderr == ""
+
+
+def test_script_on_an_older_python_reports_the_version_when_no_name_runs_a_newer_one(home, tmp_path):
+    for name, body in enumerate(UNUSABLE_PYTHONS.values()):
+        _program(tmp_path / str(name), "python3.12", body)
+    only_here = f"access = os.access; os.access = lambda path, mode: path.startswith({str(tmp_path)!r}) and access(path, mode); "
+    path = ":".join(str(tmp_path / str(name)) for name in range(len(UNUSABLE_PYTHONS)))
+    _assert_one_version_error(_run_as_older_python(["ask"], env={"PATH": path}, setup=only_here))
+
+
+def test_script_on_an_older_python_starts_the_program_behind_a_shim(home, tmp_path):
+    real = _newer_python(tmp_path / "real", "echo real")
+    _program(tmp_path / "shims", "python3.12", f'if [ "$1" = -I ]; then echo {real}; else echo shim; fi')
+    proc = _run_as_older_python(["ask"], env={"PATH": str(tmp_path / "shims")})
+    assert proc.stdout.splitlines() == ["real"]
+
+
+def test_script_on_an_older_python_follows_the_order_of_path(home, tmp_path):
+    _newer_python(tmp_path / "first", "echo 3.13", name="python3.13")
+    _newer_python(tmp_path / "second", "echo 3.12")
+    proc = _run_as_older_python(["ask"], env={"PATH": f"{tmp_path / 'first'}:{tmp_path / 'second'}"})
+    assert proc.stdout.splitlines() == ["3.13"]
+
+
+def test_a_relative_path_entry_never_supplies_the_newer_python(home, tmp_path):
+    _newer_python(tmp_path / "bin", "echo planted")
+    proc = _run_as_older_python(["ask"], env={"PATH": "bin:"}, setup=(
+        f"os.chdir({str(tmp_path)!r}); isfile = os.path.isfile; "
+        "os.path.isfile = lambda path: path.startswith('bin') and isfile(path); "))
+    _assert_one_version_error(proc)
+
+
+@pytest.mark.skipif(not os.access("/usr/bin/python3", os.X_OK) or subprocess.run(
+    ["/usr/bin/python3", "-c", "import sys; sys.exit(sys.version_info >= (3, 12))"], check=False).returncode != 0,
+    reason="needs a system python3 older than 3.12, as macOS has")
+def test_the_guard_denies_a_shell_answer_when_the_system_python_is_older(home):
+    event = {"session_id": "s1", "cwd": "/tmp", "tool_name": "Bash",
+             "tool_input": {"command": "python3 askaway.py answer q-1-abcdef A"}}
+    proc = subprocess.run(["/usr/bin/python3", str(SCRIPT), "hook", "pause-guard"], input=json.dumps(event),
+                          capture_output=True, text=True, timeout=20, check=False)
+    assert json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 def test_deliver_scans_the_projects_folders_once_for_fifty_answers_of_other_sessions(
@@ -3630,6 +3919,100 @@ def test_a_write_the_scan_once_missed_is_denied(template, name, tmp_path_factory
     folder whose name holds no write word, so no test name in the path can stand in for one."""
     parent = parent_layout(tmp_path_factory.mktemp("layout"), monkeypatch, "default-and-link")
     assert bash_denial(capsys, monkeypatch, template.format(name=name, parent=parent)) == askaway.STATE_DENIED
+
+
+@pytest.mark.parametrize("name", ["askaway", "askaway-user"])
+def test_code_that_names_a_link_through_a_linked_folder_is_denied(name, tmp_path, monkeypatch, capsys):
+    """The link is kept by its real folder; code names it as the line spelled it (on macOS /tmp is such a link)."""
+    parent = parent_layout(tmp_path, monkeypatch, "default-and-link")
+    (tmp_path / "real").mkdir()
+    (tmp_path / "alias").symlink_to(tmp_path / "real")
+    link = tmp_path / "alias" / "l"
+    command = f"ln -s {parent} {link} && python3 -c \"open('{link}/{name}/a/q-1-abcdef.json', 'w')\""
+    assert bash_denial(capsys, monkeypatch, command) == askaway.STATE_DENIED
+
+
+def hop_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The state folder's parent with a link "hop" that leads far away: hop/.. is that parent when the .. is folded
+    off the text (a shell's cd, node, the file tools) and a folder elsewhere when the system follows the link."""
+    parent = parent_layout(tmp_path, monkeypatch, "default-only")
+    (tmp_path / "away" / "deep").mkdir(parents=True)
+    Path(parent, "hop").symlink_to(tmp_path / "away" / "deep")
+    return parent
+
+
+@pytest.mark.parametrize("template", [
+    "cd {parent}/hop/.. && rm -rf askaway-user/q",
+    "cd {parent}/hop && cd .. && rm -rf askaway-user/q",
+    "cd {parent}/hop/.. && touch askaway-user/a/q-1-abcdef.json",
+    "rm -rf {parent}/hop/../askaway-user/q",
+    "ASKAWAY_HOME={parent}/hop/../askaway-user python3 -m pytest",
+    "echo {parent}/hop/../askaway-user/q | xargs rm -rf",
+    "cd -P {parent}/hop/.. && rm -rf askaway-user/q",
+    "sh -c 'cd {parent}/hop/.. && rm -rf askaway-user/q'",
+    "cd {parent}/hop && sh -c 'cd .. && rm -rf askaway-user/q'",
+])
+def test_a_dot_dot_folded_off_the_text_still_reaches_the_state_folder(template, tmp_path, monkeypatch, capsys):
+    parent = hop_layout(tmp_path, monkeypatch)
+    assert bash_denial(capsys, monkeypatch, template.format(parent=parent)) == askaway.STATE_DENIED
+
+
+@pytest.mark.parametrize("prefix", [
+    "cd", "cd -P", "cd -Pe", 'cd "-P"', "set -o physical; cd", "setopt chaselinks; cd",
+])
+def test_a_cd_that_may_follow_a_link_into_the_state_folder_is_denied(prefix, tmp_path, monkeypatch, capsys):
+    parent = parent_layout(tmp_path, monkeypatch, "default-only")
+    Path(parent, "askaway-user", "a").mkdir()
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "l").symlink_to(Path(parent, "askaway-user", "a"))
+    command = f"{prefix} {tmp_path}/out/l/.. && rm -rf q"
+    assert bash_denial(capsys, monkeypatch, command) == askaway.STATE_DENIED
+
+
+@pytest.mark.parametrize("template", [
+    "cd {parent}/hop/.. && cat askaway-user/notes.txt",
+    "rm -rf {parent}/hop/../unrelated",
+    "cd -P {parent}/hop/.. && rm -rf q",
+    "cd {parent}/hop/.. && touch x",
+    "cd /tmp/.. && touch x",
+])
+def test_a_dot_dot_after_a_link_that_reaches_no_state_folder_is_allowed(template, tmp_path, monkeypatch, capsys):
+    parent = hop_layout(tmp_path, monkeypatch)
+    assert run_hook(capsys, monkeypatch, "pause-guard", bash_event(template.format(parent=parent))) == ""
+
+
+@pytest.mark.parametrize("write", [
+    "rm -rf {link}/askaway-user/q",
+    "touch {link}/askaway-user/a/q-1-abcdef.json",
+    "echo x > {link}/askaway-user/a/q-1-abcdef.json",
+    "python3 -c \"open('{link}/askaway-user/a/q-1-abcdef.json', 'w')\"",
+])
+@pytest.mark.parametrize("change", ["cd {parent}/hop/..", "cd {parent}/hop && cd ..", "cd /tmp && cd .."])
+def test_a_link_made_after_a_cd_read_two_ways_is_followed(change, write, tmp_path, monkeypatch, capsys):
+    parent = hop_layout(tmp_path, monkeypatch)
+    link = tmp_path / "l"
+    command = f"{change.format(parent=parent)} && ln -s {parent} {link} && {write.format(link=link)}"
+    assert bash_denial(capsys, monkeypatch, command) == askaway.STATE_DENIED
+
+
+@pytest.mark.parametrize("write", ["rm -rf askaway-user/q", "touch askaway-user/a/q-1-abcdef.json"])
+@pytest.mark.parametrize("on_disk", [True, False], ids=["link-on-disk", "link-made-on-the-line"])
+def test_replacing_the_link_a_cd_went_through_does_not_move_the_shell(write, on_disk, tmp_path, monkeypatch, capsys):
+    parent = parent_layout(tmp_path, monkeypatch, "default-only")
+    link = tmp_path / "pl"
+    if on_disk:
+        link.symlink_to(parent)
+    made = "" if on_disk else f"ln -s {parent} {link} && "
+    command = f"{made}cd {link} && ln -sfT {tmp_path}/other {link} && {write}"
+    assert bash_denial(capsys, monkeypatch, command) == askaway.STATE_DENIED
+
+
+@pytest.mark.parametrize("tool", ["Write", "Edit"])
+def test_a_file_tool_path_that_folds_into_the_state_folder_is_denied(tool, tmp_path, monkeypatch, capsys):
+    parent = hop_layout(tmp_path, monkeypatch)
+    event = {"tool_name": tool, "tool_input": {"file_path": f"{parent}/hop/../askaway-user/a/q-1-abcdef.json"}}
+    out = hook_json(capsys, monkeypatch, "pause-guard", event)
+    assert out["hookSpecificOutput"]["permissionDecisionReason"] == askaway.STATE_DENIED
 
 
 @pytest.mark.parametrize("command", [
@@ -4690,7 +5073,7 @@ def test_prune_removes_its_candidates_under_the_ask_lock(home, monkeypatch):
     monkeypatch.setattr(askaway, "_ask_lock", lock_spy)
     monkeypatch.setattr(askaway, "_remove_item", remove_spy)
     monkeypatch.setattr(askaway, "_orphan_ids", lambda: ["q-1-abcdef", "q-2-abcdef"])
-    assert askaway.cmd_prune(30, False) == {"removed": 2, "removed_ids": ["q-1-abcdef", "q-2-abcdef"]}
+    assert askaway.cmd_prune(30, 30, False) == {"removed": 2, "removed_ids": ["q-1-abcdef", "q-2-abcdef"]}
     assert removed_under_lock == [True, True]
 
 
@@ -6191,11 +6574,30 @@ DEEP_COMMANDS = {
     "subshell": "(" * 394 + STATE_RM + ")" * 394,
     "arithmetic": "echo $(( " + "(" * 394 + "1" + ")" * 394 + " )); " + STATE_RM,
 }
-UNCLOSED_COMMANDS = {
-    "substitution": "$(" * 10000 + " " + STATE_RM,
-    "subshell": "((" * 10000 + " " + STATE_RM,
-    "quoted": 'echo "' + "$(" * 10000 + '";' + " " + STATE_RM,
+UNCLOSED_COMMANDS = {  # name -> the command with that many unclosed units
+    "substitution": lambda units: "$(" * units + " " + STATE_RM,
+    "subshell": lambda units: "((" * units + " " + STATE_RM,
+    "quoted": lambda units: 'echo "' + "$(" * units + '";' + " " + STATE_RM,
 }
+HANG_SECONDS = 60  # only a scan that never ends reaches it; assert_linear_time judges the speed
+SCAN_CPU_LIMIT = 4  # seconds: the hook is stopped at 5, so the largest scan must end before that
+
+
+def cpu_seconds(command: str) -> float:
+    """The CPU time of one scan, the best of three: other processes on the machine do not count."""
+    spent = []
+    for _ in range(3):
+        start = time.process_time()
+        finishes_within(HANG_SECONDS, lambda: askaway.bash_tamper_reason(command))
+        spent.append(time.process_time() - start)
+    return min(spent)
+
+
+def assert_linear_time(small: str, large: str) -> None:
+    """large is four times small: a linear scan costs about 4 times as much, a quadratic one about 16."""
+    spent = cpu_seconds(large)
+    assert spent < SCAN_CPU_LIMIT
+    assert spent < 8 * cpu_seconds(small) + 0.05
 
 
 def raising_scan(_scan, _command: str) -> None:
@@ -6212,14 +6614,17 @@ def test_the_scanner_alone_denies_past_its_depth_cap_instead_of_recursing(comman
     assert bash_denial(capsys, monkeypatch, command) == askaway.TOO_DEEP_DENIED
 
 
-@pytest.mark.parametrize("command", UNCLOSED_COMMANDS.values(), ids=UNCLOSED_COMMANDS)
-def test_unclosed_units_are_read_in_linear_time(command, capsys, monkeypatch):
+@pytest.mark.parametrize("build", UNCLOSED_COMMANDS.values(), ids=UNCLOSED_COMMANDS)
+def test_unclosed_units_are_read_in_linear_time(build, capsys, monkeypatch):
+    command = build(10000)
+
     def scan() -> str | None:
         return askaway._ShellScan(os.getcwd(), {}, askaway._state_roots()).text(command)
 
-    assert finishes_within(1, scan) == askaway.STATE_DENIED
-    assert finishes_within(1, lambda: askaway.bash_tamper_reason(command)) == askaway.STATE_DENIED
+    assert finishes_within(HANG_SECONDS, scan) == askaway.STATE_DENIED
+    assert finishes_within(HANG_SECONDS, lambda: askaway.bash_tamper_reason(command)) == askaway.STATE_DENIED
     assert bash_denial(capsys, monkeypatch, command) == askaway.STATE_DENIED
+    assert_linear_time(build(2500), command)
 
 
 def test_a_command_over_the_size_limit_is_denied_without_a_scan(monkeypatch):
@@ -6269,10 +6674,8 @@ def test_a_herestring_and_a_quoted_look_alike_do_not_hide_the_commands_after_the
 
 @pytest.mark.parametrize("unit", ["#'\n", "a #'\n"])
 def test_lone_quote_comments_are_read_in_linear_time(unit):
-    command = unit * (64 * 1024 // len(unit))
-    start = time.perf_counter()
-    finishes_within(2, lambda: askaway.bash_tamper_reason(command))
-    assert time.perf_counter() - start < 2
+    units = 64 * 1024 // len(unit)
+    assert_linear_time(unit * (units // 4), unit * units)
 
 
 @pytest.mark.parametrize(("command", "reason"), [

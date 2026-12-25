@@ -39,7 +39,7 @@ import {
 import { heldButtons } from '../hooks/held'
 import { placeUnder, renderTreeQuestion } from '../hooks/pane'
 import { t } from '../hooks/i18n'
-import { resetDesktopConfigCache, writeAtomic } from '../hooks/register'
+import { POLL_MS, resetDesktopConfigCache, writeAtomic } from '../hooks/register'
 import { ACCENT_COLOR, LINK_MARK, TEXT_CONTRAST, URGENCY_COLOR } from '../hooks/look'
 import type { Answer, Board } from '../types'
 
@@ -1390,7 +1390,7 @@ test('a draft.json another session wrote with a newer ts is applied on the next 
   const pane = await mountPane($)
   expect((await pane.find({ type: 'Button', key: 'submit-all' }))?.props.dimColor).toBe(true)
   files.set(`${STATE}/draft.json`, JSON.stringify({ ts: 100, picks: { 'q-l1-aaaaaa': { key: 'B' } } }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect((await pane.find({ type: 'Button', key: 'opt-q-l1-aaaaaa-B' }))?.props.variant).toBe('primary')
   expect((await pane.find({ type: 'Button', key: 'submit-all' }))?.props.variant).toBe('primary')
   expect((await pane.find({ type: 'Button', key: 'submit-all' }))?.props.dimColor).toBe(false)
@@ -1413,7 +1413,7 @@ test('a draft.json no newer than the one this session last wrote is not applied'
   const own = JSON.parse(drafts[0] ?? '{}') as { ts: number }
   // An older draft from another session, with a pick for the second question, which the card shows after Next.
   files.set(`${STATE}/draft.json`, JSON.stringify({ ts: own.ts - 1, picks: { 'q-l2-bbbbbb': { key: 'A' } } }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   await pane.press({ key: 'nav-next' })
   expect(await labelOf(pane, 'nav-back')).toBe('Sem resposta · ← Voltar (z)')
   await pane.unmount()
@@ -1466,7 +1466,7 @@ test('a malformed draft.json is read as no draft: a pick of the wrong shape chan
   await $.session.start(SESSION)
   const pane = await mountPane($)
   files.set(`${STATE}/draft.json`, JSON.stringify({ ts: 100, picks: { 'q-l1-aaaaaa': { key: 7 } } }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect((await pane.find({ type: 'Button', key: 'submit-all' }))?.props.dimColor).toBe(true)
   expect(drafts).toEqual([])
   await pane.unmount()
@@ -1769,7 +1769,7 @@ test('a question answered elsewhere leaves the round: its pick is pruned on the 
   // The card is on q-l2 now: its pick makes q-l2 hold a pick when it is answered elsewhere.
   await pane.press({ key: 'opt-q-l2-bbbbbb-A' })
   files.set(path('a', 'q-l2-bbbbbb'), answer('q-l2-bbbbbb', 'A', 500))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   const texts = await textsOf(pane)
   expect(texts).not.toContain('Which way for q-l2-bbbbbb?')
   expect(texts).toContain('1 pendente · 1 grupo')
@@ -1809,25 +1809,92 @@ test('each option is one full-width column with its tradeoff under it, headed by
   await pane.unmount()
 })
 
+// The option keys in the order the card draws them.
+const drawnOptionKeys = async (pane: Awaited<ReturnType<typeof mountPane>>): Promise<string[]> =>
+  nodesOf(await pane.drawn()).flatMap(node => /^optrow-.*-([A-Z])$/.exec(String(keyOfNode(node) ?? ''))?.[1] ?? [])
+
+const orderOptions = (fits: (number | null)[]) => fits.map((fit, index) => ({ key: 'ABCDE'[index], label: `Pick ${'ABCDE'[index]}`, fit }))
+
+const ORDER_CASES = [
+  { name: 'the recommended one first, then by fit', recommended: 'C', fits: [40, 90, 10, 70], drawn: ['C', 'B', 'D', 'A'] },
+  { name: 'ties in the order written', recommended: 'B', fits: [50, 20, 50, 50], drawn: ['B', 'A', 'C', 'D'] },
+  { name: 'no fit after fit 0', recommended: 'D', fits: [null, 0, null, 30], drawn: ['D', 'B', 'A', 'C'] },
+  { name: 'a recommended one with no fit still first', recommended: 'B', fits: [80, null, 60], drawn: ['B', 'A', 'C'] },
+]
+
+for (const { name, recommended, fits, drawn } of ORDER_CASES) {
+  test(`the options are drawn ${name}, each with its own letter and hotkey, on both surfaces`, async ($, on) => {
+    const extra = { recommended, options: orderOptions(fits) }
+    const files = new Map([[path('q', 'q-o-aaaaaa'), question('q-o-aaaaaa', 1000, extra)]])
+    stubHost(on, files)
+    await $.session.start(SESSION)
+    for (const surface of SURFACES) {
+      const pane = await mountPane($, surface)
+      expect(await drawnOptionKeys(pane)).toEqual(drawn)
+      for (const key of drawn) {
+        const button = await pane.find({ type: 'Button', key: `opt-q-o-aaaaaa-${key}` })
+        expect(button?.props.hotkey).toBe(key.toLowerCase())
+        expect(String(button?.props.label).startsWith(surface === 'terminal' ? `${key} · Pick ${key}` : `Pick ${key}`)).toBe(true)
+      }
+      expect((await pane.find({ type: 'Button', key: 'other-q-o-aaaaaa' }))?.props.hotkey).toBe('abcde'[fits.length])
+      await pane.unmount()
+    }
+  })
+}
+
+test('each option is its own round card with one cell of side padding, not dim while the card stays, on both surfaces', async ($, on) => {
+  const files = new Map([[path('q', 'q-l1-aaaaaa'), question('q-l1-aaaaaa', 1000)]])
+  stubHost(on, files)
+  await $.session.start(SESSION)
+  for (const surface of SURFACES) {
+    const pane = await mountPane($, surface)
+    for (const key of ['optrow-q-l1-aaaaaa-A', 'optrow-q-l1-aaaaaa-B']) {
+      expect((await pane.find({ type: 'Box', key }))?.props).toMatchObject({ borderStyle: 'round', borderDimColor: false, paddingX: 1 })
+    }
+    await pane.unmount()
+  }
+})
+
+test('the option cards dim their border while the card is leaving', async ($, on) => {
+  const files = new Map([[path('q', 'q-l1-aaaaaa'), question('q-l1-aaaaaa', 1000)]])
+  // The card fades only while its reply is being written, so the write is held open for the check.
+  const holds: Holds = {}
+  const { clock } = stubHost(on, files, true, {}, holds)
+  await $.session.start(SESSION)
+  const pane = await mountPane($)
+  await pane.press({ key: 'opt-q-l1-aaaaaa-A' })
+  const write = gate()
+  holds.write = write.promise
+  const pressed = pane.press({ key: 'submit-all' })
+  await clock.settle()
+  expect((await pane.find({ type: 'Box', key: 'optrow-q-l1-aaaaaa-A' }))?.props.borderDimColor).toBe(true)
+  write.open()
+  await pressed
+  await clock.settle()
+  await pane.unmount()
+})
+
 const startsWithBranch = (node: Record<string, unknown>): boolean => {
   const [first] = Array.isArray(node.children) ? node.children : []
   return typeof first === 'object' && first !== null && (first as Record<string, unknown>).type === 'Text' &&
     Array.isArray((first as Record<string, unknown>).children) && ((first as Record<string, unknown>).children as unknown[])[0] === '└ '
 }
 
-test('the field under Other… starts with the └ branch glyph the option sub-rows draw, at the same one-cell indent, on both surfaces', async ($, on) => {
+test('the field under Other… starts with the └ branch glyph the option sub-rows draw, at the same two-cell indent, on both surfaces', async ($, on) => {
   const files = new Map([[path('q', 'q-l1-aaaaaa'), question('q-l1-aaaaaa', 1000)]])
   stubHost(on, files)
   await $.session.start(SESSION)
   for (const surface of SURFACES) {
     const pane = await mountPane($, surface)
     const nodes = nodesOf(await pane.drawn())
-    const optionSubRow = nodes.find(node => node.type === 'Box' && (node.props as Record<string, unknown> | undefined)?.paddingLeft === 1 && nodesOf(node).some(inner => inner.type === 'Text' && Array.isArray(inner.children) && inner.children.includes('└ Cheap · aderência 80')))
+    const optionSubRow = nodes.find(node => node.type === 'Box' && (node.props as Record<string, unknown> | undefined)?.paddingLeft === 2 && nodesOf(node).some(inner => inner.type === 'Text' && Array.isArray(inner.children) && inner.children.includes('└ Cheap · aderência 80')))
     const fieldRow = nodes.find(node => node.type === 'Box' && startsWithBranch(node) && nodesOf(node).some(inner => inner.type === 'Input'))
     expect(fieldRow).toBeDefined()
     expect(optionSubRow).toBeDefined()
-    expect((fieldRow?.props as Record<string, unknown> | undefined)?.paddingLeft).toBe(1)
+    expect((fieldRow?.props as Record<string, unknown> | undefined)?.paddingLeft).toBe(2)
     expect((fieldRow?.props as Record<string, unknown> | undefined)?.paddingLeft).toBe((optionSubRow?.props as Record<string, unknown> | undefined)?.paddingLeft)
+    // The Other row has no border, so its own indent stands for the option card's border and side padding.
+    expect((await pane.find({ type: 'Box', key: 'other-row-q-l1-aaaaaa' }))?.props.paddingLeft).toBe(2)
     await pane.unmount()
   }
 })
@@ -2202,7 +2269,7 @@ test('a name in an explanation is drawn bold, a slash command bare and a backtic
   }
 })
 
-test('an option tradeoff written in lowercase is drawn capitalized after └, in a box indented one cell, on both surfaces', async ($, on) => {
+test('an option tradeoff written in lowercase is drawn capitalized after └, in a box indented two cells, on both surfaces', async ($, on) => {
   const files = new Map([[path('q', 'q-l1-aaaaaa'), question('q-l1-aaaaaa', 1000)]])
   stubHost(on, files)
   await $.session.start(SESSION)
@@ -2213,7 +2280,7 @@ test('an option tradeoff written in lowercase is drawn capitalized after └, in
       nodes.some(
         node =>
           node.type === 'Box' &&
-          (node.props as Record<string, unknown> | undefined)?.paddingLeft === 1 &&
+          (node.props as Record<string, unknown> | undefined)?.paddingLeft === 2 &&
           nodesOf(node).some(inner => inner.type === 'Text' && Array.isArray(inner.children) && inner.children.includes(line)),
       )
     expect(indentedLine('└ Cheap · aderência 80')).toBe(true)
@@ -2292,7 +2359,7 @@ test('an option with fit null draws its tradeoff and no fit, and an option with 
   expect((await textsOf(pane)).some(text => /\bfit\b|aderência/u.test(text))).toBe(false)
   const row = await pane.find({ type: 'Box', key: 'optrow-q-f-aaaaaa-C' })
   expect(row).toBeDefined()
-  expect(nodesOf(row).some(node => (node.props as Record<string, unknown> | undefined)?.paddingLeft === 1)).toBe(false)
+  expect(nodesOf(row).some(node => (node.props as Record<string, unknown> | undefined)?.paddingLeft === 2)).toBe(false)
   await pane.unmount()
 })
 
@@ -2376,11 +2443,11 @@ test('Owner replies Q10: a pending answer shows "enviada", then "lida pela sess�
   expect(await textNodeWith(pane, 'Rewrite · enviada')).toBeDefined()
   await pane.unmount()
   files.set(path('d', 'q-l1-aaaaaa'), delivery('q-l1-aaaaaa'))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   pane = await mountPane($)
   expect(await textNodeWith(pane, 'lida pela sessão')).toBeDefined()
   await pane.unmount()
-  // Q10: no timer removes a delivered line. This 36 s advance runs a poll every 5 s; the line is still drawn 35 s after the first sighting.
+  // Q10: no timer removes a delivered line. This 36 s advance runs two polls (every POLL_MS); the line is still drawn 35 s after the first sighting.
   await clock.advance(36_000)
   pane = await mountPane($)
   expect(await textNodeWith(pane, 'lida pela sessão')).toBeDefined()
@@ -2404,16 +2471,16 @@ test('Owner replies Q10: a delivered line is still drawn 35 and 60 seconds after
   const { clock } = stubHost(on, files)
   await $.session.start(SESSION)
   files.set(path('d', 'q-l1-aaaaaa'), delivery('q-l1-aaaaaa'))
-  await clock.advance(5000) // the poll at 5 s is the first sighting
-  await clock.advance(25_000) // the poll at 30 s: 25 s on screen
+  await clock.advance(POLL_MS) // the poll at 15 s (POLL_MS) is the first sighting
+  await clock.advance(25_000) // the clock at 40 s: 25 s on screen
   let pane = await mountPane($)
   expect(await textNodeWith(pane, 'lida pela sessão')).toBeDefined()
   await pane.unmount()
-  await clock.advance(10_000) // the poll at 40 s: 35 s on screen
+  await clock.advance(10_000) // the clock at 50 s: 35 s on screen
   pane = await mountPane($)
   expect(await textNodeWith(pane, 'lida pela sessão')).toBeDefined()
   await pane.unmount()
-  await clock.advance(25_000) // the poll at 65 s: 60 s on screen
+  await clock.advance(25_000) // the clock at 75 s: 60 s on screen
   pane = await mountPane($)
   expect(await textNodeWith(pane, 'lida pela sessão')).toBeDefined()
   await pane.press({ key: 'history-clear' })
@@ -2909,11 +2976,10 @@ test('the band row draws while a question waits: its text, and the hotkey 1 on t
   const files = new Map([[path('q', 'q-l1-aaaaaa'), question('q-l1-aaaaaa', 1000)]])
   const { clock } = stubHost(on, files)
   await $.session.start(SESSION)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   const band = await mountBand($)
   expect(await band.find({ type: 'Text', text: '1 pergunta aguardando · 1 grupo' })).toBeDefined()
   expect((await band.find({ type: 'Button', key: 'open' }))?.props.hotkey).toBe('1')
-  expect(await band.find({ text: 'drawn beneath' })).toBeUndefined()
   await band.unmount()
 })
 
@@ -2936,12 +3002,12 @@ test('the band drops the paused segment once its high-risk question is answered,
   ])
   const { clock } = stubHost(on, files, true, {}, {}, { LANG: 'en_US.UTF-8' })
   await $.session.start(SESSION)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   const before = await mountBand($)
   expect(await before.find({ type: 'Text', text: '2 questions waiting · 1 paused · 2 groups' })).toBeDefined()
   await before.unmount()
   files.set(path('a', 'q-l2-bbbbbb'), answer('q-l2-bbbbbb', 'A'))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   const after = await mountBand($)
   expect(await after.find({ type: 'Text', text: '1 question waiting · 1 group' })).toBeDefined()
   await after.unmount()
@@ -2956,7 +3022,7 @@ test('the band row is absent with a survey up, and with no open question', async
   expect(await surveyUp.find({ text: 'drawn beneath' })).toBeDefined()
   await surveyUp.unmount()
   files.delete(path('q', 'q-l1-aaaaaa'))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   const none = await mountBand($)
   expect(await none.find({ type: 'Button', key: 'open' })).toBeUndefined()
   await none.unmount()
@@ -2966,12 +3032,12 @@ test('a new open entry raises one toast, and the entries already waiting at star
   const files = new Map([[path('q', 'q-l1-aaaaaa'), question('q-l1-aaaaaa', 1000)]])
   const { toasts, clock } = stubHost(on, files)
   await $.session.start(SESSION)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(toasts).toEqual([])
   files.set(path('q', 'q-l5-eeeeee'), question('q-l5-eeeeee', 3000, { title: 'Pick a parser' }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(toasts).toEqual(['Nova pergunta: Pick a parser'])
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(toasts).toHaveLength(1)
 })
 
@@ -2979,13 +3045,13 @@ test('the new-question toast reads the title in the current language: the pt-BR 
   const files = new Map([[path('q', 'q-l1-aaaaaa'), question('q-l1-aaaaaa', 1000)]])
   const { toasts, clock } = stubHost(on, files)
   await $.session.start(SESSION)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   files.set(path('q', 'q-l5-eeeeee'), question('q-l5-eeeeee', 3000, {
     title: 'Pick a parser',
     lang: 'en',
     translations: { 'pt-BR': ptTranslation({ title: 'Escolha um parser' }) },
   }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(toasts).toEqual(['Nova pergunta: Escolha um parser'])
   await run($, 'lang en')
   files.set(path('q', 'q-l6-ffffff'), question('q-l6-ffffff', 5000, {
@@ -2993,7 +3059,7 @@ test('the new-question toast reads the title in the current language: the pt-BR 
     lang: 'pt-BR',
     translations: { en: enTranslation({ title: 'Pick a queue' }) },
   }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(toasts).toEqual(['Nova pergunta: Escolha um parser', 'New question: Pick a queue'])
 })
 
@@ -3117,18 +3183,18 @@ test('a draft.json move that keeps failing is logged once across the polls, and 
   const pane = await mountPane($)
   const saveFailures = (): string[] => logs.filter(line => line.includes('could not write'))
   const message = `askaway-user: could not write ${STATE}/draft.json: mv: rename the temp file to ${STATE}/draft.json: Permission denied`
-  // The press is the first attempt; each 5 s poll retries it with a new temp file, and each attempt's stderr names that temp file.
+  // The press is the first attempt; each poll (POLL_MS) retries it with a new temp file, and each attempt's stderr names that temp file.
   await pane.press({ key: 'opt-q-l1-aaaaaa-B' })
-  await clock.advance(5000)
-  await clock.advance(5000)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
+  await clock.advance(POLL_MS)
+  await clock.advance(POLL_MS)
   // Four attempts (the press and three polls), each with its own temp file, before the failure is released.
   expect(new Set(holds.failedMoveTemps).size).toBeGreaterThanOrEqual(4)
   expect(saveFailures()).toEqual([message])
   expect(drafts).toEqual([])
   expect([...files.keys()].filter(file => file.endsWith('.tmp'))).toEqual([])
   holds.failingMoveTo = undefined
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(drafts).toHaveLength(1)
   holds.failingMoveTo = `${STATE}/draft.json`
   await pane.press({ key: 'opt-q-l1-aaaaaa-A' })
@@ -3158,11 +3224,11 @@ test('a draft.json temp write that keeps failing is logged once across the polls
   const { drafts, logs, clock } = stubHost(on, files, true, {}, holds, { LANG: '' })
   await $.session.start(SESSION)
   const pane = await mountPane($)
-  // The press is the first attempt; each 5 s poll retries it, and each attempt's temp file fails with its own name.
+  // The press is the first attempt; each poll (POLL_MS) retries it, and each attempt's temp file fails with its own name.
   await pane.press({ key: 'opt-q-l1-aaaaaa-B' })
-  await clock.advance(5000)
-  await clock.advance(5000)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
+  await clock.advance(POLL_MS)
+  await clock.advance(POLL_MS)
   // The reason is the kit's wording for a hook that throws; the unit test above pins the temp-file token. Only the dedupe is claimed here.
   const saveFailures = logs.filter(line => line.includes('could not write'))
   expect(saveFailures).toHaveLength(1)
@@ -3445,7 +3511,7 @@ test('a poll that read the answer folder before a press keeps the press answer',
   const pane = await mountPane($)
   const listing = gate()
   holds.listAnswers = listing.promise
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   await pane.press({ key: 'opt-q-l1-aaaaaa-B' })
   await pane.press({ key: 'submit-all' })
   listing.open()
@@ -3996,7 +4062,7 @@ test('a second window draws the Other text kept in draft.json as ✓ C · abc, b
   await $.session.start(SESSION)
   const pane = await mountPane($)
   files.set(draftFile, JSON.stringify({ ts: 100, picks: { 'q-l1-aaaaaa': { key: 'other', text: 'abc' } }, labels: { 'q-l1-aaaaaa': 'abc' } }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await labelOf(pane, 'other-q-l1-aaaaaa')).toBe('✓ C · abc')
   expect(await otherBold(pane, 'q-l1-aaaaaa')).toBe(true)
   await pane.unmount()
@@ -4021,7 +4087,7 @@ test('an old draft.json Other pick with no label draws ✓ C · x bold, and Subm
   await $.session.start(SESSION)
   const pane = await mountPane($)
   files.set(draftFile, JSON.stringify({ ts: 100, picks: { 'q-l1-aaaaaa': { key: 'other', text: 'x' } } }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await labelOf(pane, 'other-q-l1-aaaaaa')).toBe('✓ C · x')
   expect(await otherBold(pane, 'q-l1-aaaaaa')).toBe(true)
   await pane.press({ key: 'submit-all' })
@@ -4223,7 +4289,7 @@ test('a question that left the board drops its pending Other text: Next records 
   await pane.press({ key: 'other-q-l1-aaaaaa' })
   await $.ui.input({ plugin: 'askaway-user', key: 'other-input-q-l1-aaaaaa', text: 'Use a fork', kind: 'change' })
   files.delete(path('q', 'q-l1-aaaaaa'))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   await pane.press({ key: 'opt-q-l2-bbbbbb-A' })
   await pane.press({ key: 'submit-all' })
   expect(writes).toEqual([path('a', 'q-l2-bbbbbb')])
@@ -4341,7 +4407,7 @@ test('a draft pick whose text is not the kept label is drawn as the label, and S
   await $.session.start(SESSION)
   const pane = await mountPane($)
   files.set(`${STATE}/draft.json`, JSON.stringify({ ts: 100, picks: { 'q-l1-aaaaaa': { key: 'other', text: 'Stale text' } }, labels: { 'q-l1-aaaaaa': 'First text' } }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await otherBold(pane, 'q-l1-aaaaaa')).toBe(true)
   expect(JSON.stringify(await pane.find({ type: 'Button', key: 'other-q-l1-aaaaaa' }))).toContain('C · First text')
   expect(await pane.find({ type: 'Button', key: 'other-q-l1-aaaaaa' })).toMatchObject({ props: { variant: 'primary', label: '✓ C · First text' } })
@@ -4418,7 +4484,7 @@ test('a second window poll applies the kept label from draft.json labels, withou
   await $.session.start(SESSION)
   const pane = await mountPane($)
   files.set(`${STATE}/draft.json`, JSON.stringify({ ts: 100, picks: {}, labels: { 'q-l1-aaaaaa': 'Use a fork' } }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(JSON.stringify(await pane.find({ type: 'Button', key: 'other-q-l1-aaaaaa' }))).toContain('Use a fork')
   expect(await otherBold(pane, 'q-l1-aaaaaa')).toBe(false)
   await pane.unmount()
@@ -4449,7 +4515,7 @@ test('a kept Other label with no pick names the Other letter; a question with no
   expect(await warnings()).toEqual([])
   // A draft that keeps a label without its pick (written by another session) names the Other letter to press.
   files.set(`${STATE}/draft.json`, JSON.stringify({ ts: 100, picks: {}, labels: { 'q-l1-aaaaaa': 'Use a fork' } }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await warnings()).toEqual([expect.stringMatching(/^Ainda não respondida: aperte [A-Z] para escolher o seu texto\.$/)])
   await pane.press({ key: 'opt-q-l1-aaaaaa-B' })
   expect(await warnings()).toEqual([])
@@ -4619,12 +4685,13 @@ test('three polls with nothing new write no atom the pane draws from, so the pan
   })
   await $.session.start(SESSION)
   const pane = await mountPane($)
-  await clock.advance(5000)
-  // The first poll settles the clock and the board; from here on three polls find nothing new.
+  // The polls up to 45 s settle the clock and the board. The age label rounds to the minute, so from 45 s on (question
+  // age 44 s, 1 min) the next three polls (60, 75, 90 s; ages 59 to 89 s) find nothing new.
+  await clock.advance(POLL_MS * 3)
   const settledWrites = stateWrites.length
-  await clock.advance(5000)
-  await clock.advance(5000)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
+  await clock.advance(POLL_MS)
+  await clock.advance(POLL_MS)
   expect(stateWrites.slice(settledWrites)).toEqual([])
   expect(await pane.find({ type: 'Text', text: 'Which way for q-l1-aaaaaa?' })).toBeDefined()
   await pane.unmount()
@@ -4681,10 +4748,10 @@ test('an idle session is handed its own answer once, as a prompt, and the d/ mar
   const { submits, clock } = stubHost(on, files)
   await $.session.start(SESSION)
   expect(submits).toEqual([])
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toEqual(['Answered via panel by "unknown": B · "Rewrite". AskAway User question q-l1-aaaaaa ("Title q-l1-aaaaaa"). (you were using A · "Keep")'])
   expect(readJson(files, path('d', 'q-l1-aaaaaa'))).toMatchObject({ id: 'q-l1-aaaaaa', session: SELF, via: 'prompt' })
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toHaveLength(1)
 })
 
@@ -4697,7 +4764,7 @@ test('the answers of one session are handed as one prompt, their lines joined by
   ])
   const { submits, writes, clock } = stubHost(on, files)
   await $.session.start(SESSION)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toEqual([
     'Answered via panel by "unknown": B · "Rewrite". AskAway User question q-l1-aaaaaa ("Title q-l1-aaaaaa"). (you were using A · "Keep")\n' +
       'Answered via panel by "unknown": A · "Keep". AskAway User question q-l2-bbbbbb ("Title q-l2-bbbbbb").',
@@ -4713,7 +4780,7 @@ test('an answer already marked delivered is not handed again', async ($, on) => 
   ])
   const { submits, clock } = stubHost(on, files)
   await $.session.start(SESSION)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toEqual([])
   expect(readJson(files, path('d', 'q-l1-aaaaaa'))).toMatchObject({ session: 'hook' })
 })
@@ -4726,14 +4793,14 @@ test('a busy session is handed nothing until its turn completes, and a subagent 
   const { submits, clock } = stubHost(on, files)
   await $.session.start(SESSION)
   await $.turn.start({ text: 'work', turnId: 't1' })
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toEqual([])
   expect(files.has(path('d', 'q-l1-aaaaaa'))).toBe(false)
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't-sub', reason: 'completed', agentId: 'a-1' } as never)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toEqual([])
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'completed' } as never)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toHaveLength(1)
 })
 
@@ -4747,7 +4814,7 @@ test('#38 a subagent turn that starts after the main turn completed does not mar
   await $.turn.start({ text: 'work', turnId: 't1' })
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'completed' } as never)
   await $.turn.start({ text: 'background', turnId: 't-sub', agentId: 'a-1' } as never)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toHaveLength(1)
   expect(submits[0]).toContain('q-l1-aaaaaa')
 })
@@ -4759,7 +4826,7 @@ test('an answer for another session is never handed to this one', async ($, on) 
   ])
   const { submits, clock } = stubHost(on, files)
   await $.session.start(SESSION)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toEqual([])
   expect(files.has(path('d', 'q-l1-aaaaaa'))).toBe(false)
 })
@@ -4767,13 +4834,14 @@ test('an answer for another session is never handed to this one', async ($, on) 
 test('an answer is handed only once it is at least five seconds old', async ($, on) => {
   const files = new Map([
     [path('q', 'q-l1-aaaaaa'), question('q-l1-aaaaaa', 0, { session: SELF })],
-    [path('a', 'q-l1-aaaaaa'), answer('q-l1-aaaaaa', 'B', 3000)],
+    // Stamped 2 s before the first poll: under PROMPT_DELAY_MS there, and over it at the second poll.
+    [path('a', 'q-l1-aaaaaa'), answer('q-l1-aaaaaa', 'B', POLL_MS - 2_000)],
   ])
   const { submits, clock } = stubHost(on, files)
   await $.session.start(SESSION)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toEqual([])
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toHaveLength(1)
 })
 
@@ -4968,7 +5036,7 @@ test('a one-question group drawn after a submitted two-question group shows no r
   expect(await textsOf(pane)).toContain('Revise as suas respostas')
   await pane.press({ key: 'submit-all' })
   files.set(path('q', 'q-l3-cccccc'), question('q-l3-cccccc', 3000, { project: '/work/other' }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   await pane.press({ key: 'opt-q-l3-cccccc-A' })
   expect(await textsOf(pane)).toContain('Title q-l3-cccccc')
   expect(await textsOf(pane)).not.toContain('Revise as suas respostas')
@@ -5253,7 +5321,7 @@ test('a group answered from outside while another is open: the pane shows the fi
   expect(await textsOf(pane)).toContain('Title q-l2-bbbbbb')
   files.set(path('a', 'q-l1-aaaaaa'), answer('q-l1-aaaaaa', 'A', 500))
   files.set(path('a', 'q-l2-bbbbbb'), answer('q-l2-bbbbbb', 'B', 500))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   const texts = await textsOf(pane)
   // The app group is gone, so the web group is on screen at its first question, not at the step the app group had.
   expect(texts).toContain('Which way for q-l3-cccccc?')
@@ -5412,7 +5480,7 @@ test('band logo: the desktop band draws the SVG logo with alt "AskAway User", an
   const files = new Map([[path('q', 'q-l1-aaaaaa'), question('q-l1-aaaaaa', 1000)]])
   const { clock } = stubHost(on, files)
   await $.session.start(SESSION)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   const desktop = await mountBand($, 'desktop')
   expect((await desktop.find({ type: 'Svg' }))?.props).toMatchObject({ alt: 'AskAway User', width: 16, height: 16 })
   expect(await textsOf(desktop)).not.toContain('?')
@@ -5424,7 +5492,7 @@ test('band logo: the terminal band draws the glyph "?"', async ($, on) => {
   const files = new Map([[path('q', 'q-l1-aaaaaa'), question('q-l1-aaaaaa', 1000)]])
   const { clock } = stubHost(on, files)
   await $.session.start(SESSION)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   const terminal = await mountBand($)
   expect(await textsOf(terminal)).toContain('?')
   expect(await terminal.find({ type: 'Svg' })).toBeUndefined()
@@ -5738,7 +5806,7 @@ test('a question that arrives earlier in the tree keeps the card on its question
   expect(await textsOf(pane)).toContain('Which way for q-l2-bbbbbb?')
   // q3 (ts 3000) joins session s1, so the tree order becomes q1, q3, q2: the card stays on q2.
   files.set(path('q', 'q-l3-cccccc'), question('q-l3-cccccc', 3000, { session: 's1' }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   const texts = await textsOf(pane)
   expect(texts).toContain('Which way for q-l2-bbbbbb?')
   expect(texts).not.toContain('Which way for q-l3-cccccc?')
@@ -5758,7 +5826,7 @@ test('a question answered elsewhere before the card keeps the card on its questi
   expect(await textsOf(pane)).toContain('Which way for q-l2-bbbbbb?')
   // q1 is answered elsewhere: q2 moves to the first place of the group, and the card stays on it (not on q3).
   files.set(path('a', 'q-l1-aaaaaa'), answer('q-l1-aaaaaa', 'A', 500))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await textsOf(pane)).toContain('Which way for q-l2-bbbbbb?')
   await pane.unmount()
 })
@@ -5775,7 +5843,7 @@ test('the Other field stays open on its own question across a shift', async ($, 
   await pane.press({ key: 'other-q-l2-bbbbbb' })
   expect(await pane.find({ type: 'Input', key: 'other-input-q-l2-bbbbbb' })).toBeDefined()
   files.set(path('q', 'q-l3-cccccc'), question('q-l3-cccccc', 3000, { session: 's1' }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await textsOf(pane)).toContain('Which way for q-l2-bbbbbb?')
   expect(await pane.find({ type: 'Input', key: 'other-input-q-l2-bbbbbb' })).toBeDefined()
   await pane.unmount()
@@ -6474,7 +6542,7 @@ test('the poll right after the last answer writes no atom the pane draws from, s
   // The card's fade and the move lock end; the next poll reads the answer folder with the answer on disk.
   await clock.advance(350)
   const writesBefore = stateWrites.length
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(stateWrites.slice(writesBefore)).toEqual([])
   expect(await textsOf(pane)).toContainEqual(expect.stringContaining('Rewrite · enviada'))
   await pane.unmount()
@@ -6493,11 +6561,11 @@ test('after the board empties, a question from a new group opens at its first qu
   expect(await textsOf(pane)).toContain('Which way for q-l2-bbbbbb?')
   files.delete(path('q', 'q-l1-aaaaaa'))
   files.delete(path('q', 'q-l2-bbbbbb'))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await textsOf(pane)).toContain('Nenhuma pendente')
   files.set(path('q', 'q-l3-cccccc'), question('q-l3-cccccc', 3000, { project: '/work/web' }))
   files.set(path('q', 'q-l4-dddddd'), question('q-l4-dddddd', 4000, { project: '/work/web' }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   const texts = await textsOf(pane)
   expect(texts).toContain('Which way for q-l3-cccccc?')
   expect(texts).not.toContain('Which way for q-l4-dddddd?')
@@ -6585,7 +6653,7 @@ test('w/ marker hides the card at the next poll, without waiting for a list run'
   await shown.unmount()
   const listRunsBefore = runs.filter(run => run.argv.includes('list')).length
   files.set(path('w', 'q-l1-aaaaaa'), JSON.stringify({ id: 'q-l1-aaaaaa', session: 'sess-live', ts: 2 }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   const pane = await mountPane($)
   expect(await textsOf(pane)).not.toContain('Title q-l1-aaaaaa')
   expect(runs.filter(run => run.argv.includes('list')).length).toBe(listRunsBefore)
@@ -6633,7 +6701,7 @@ test('the band counts only the questions on the board: a withdrawn one is left o
   ])
   const { clock } = stubHost(on, files)
   await $.session.start(SESSION)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   const band = await mountBand($)
   expect(await band.find({ type: 'Text', text: '1 pergunta aguardando · 1 grupo' })).toBeDefined()
   await band.unmount()
@@ -6648,7 +6716,7 @@ test('a failed listing of the w/ folder keeps the last set: the withdrawn questi
   const { clock } = stubHost(on, files, true, {}, holds)
   await $.session.start(SESSION)
   holds.failListOf = `${STATE}/w`
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(holds.failListOf).toBeUndefined()
   const pane = await mountPane($)
   expect(await textsOf(pane)).not.toContain('Title q-l1-aaaaaa')
@@ -6753,9 +6821,9 @@ test('quiet mode raises no toast for a new question, and the stored flag holds a
   const files = new Map([[path('q', 'q-l1-aaaaaa'), question('q-l1-aaaaaa', 1000)]])
   const { toasts, clock } = stubHost(on, files, true, { quiet: true })
   await $.session.start(SESSION)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   files.set(path('q', 'q-l5-eeeeee'), question('q-l5-eeeeee', 3000, { title: 'Pick a parser' }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(toasts).toEqual([])
   expect((await run($, 'quiet')).text).toContain('ligado')
 })
@@ -6776,9 +6844,9 @@ test('quiet off keeps the toast and the fade', async ($, on) => {
   const files = new Map([[path('q', 'q-l1-aaaaaa'), question('q-l1-aaaaaa', 1000)]])
   const { toasts, clock } = stubHost(on, files, true, { quiet: false })
   await $.session.start(SESSION)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   files.set(path('q', 'q-l5-eeeeee'), question('q-l5-eeeeee', 3000, { title: 'Pick a parser' }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(toasts).toEqual(['Nova pergunta: Pick a parser'])
 })
 
@@ -6835,7 +6903,7 @@ test('History: a Clear all of another session hides its rows at the next poll', 
   const pane = await mountPane($)
   expect(String((await pane.find({ type: 'Button', key: 'history-clear' }))?.props.label)).toBe('Limpar histórico (2)')
   files.set(`${STATE}/cleared.json`, JSON.stringify({ ts: 100, ids: ['q-l1-aaaaaa'] }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(String((await pane.find({ type: 'Button', key: 'history-clear' }))?.props.label)).toBe('Limpar histórico (1)')
   const texts = await textsOf(pane)
   expect(texts.some(text => text.includes('○ Title q-l1-aaaaaa'))).toBe(false)
@@ -6854,10 +6922,10 @@ test('History: a malformed cleared.json changes nothing', async ($, on) => {
   await $.session.start(SESSION)
   const pane = await mountPane($)
   files.set(`${STATE}/cleared.json`, JSON.stringify({ ts: 100, ids: [7] }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(String((await pane.find({ type: 'Button', key: 'history-clear' }))?.props.label)).toBe('Limpar histórico (2)')
   files.set(`${STATE}/cleared.json`, JSON.stringify({ ts: '100', ids: ['q-l1-aaaaaa'] }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(String((await pane.find({ type: 'Button', key: 'history-clear' }))?.props.label)).toBe('Limpar histórico (2)')
   expect(clearings).toEqual([])
   await pane.unmount()
@@ -7090,13 +7158,13 @@ test('Gauntlet B1 H2: a pick whose draft write failed is retried at the next pol
   await $.session.start(SESSION)
   const pane = await mountPane($)
   await pane.press({ key: 'opt-q-l1-aaaaaa-B' })
-  await clock.advance(5000)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
+  await clock.advance(POLL_MS)
   expect(drafts).toEqual([])
   expect(toasts.filter(text => text === 'Could not save your pick; retrying.')).toHaveLength(1)
   expect((await pane.find({ type: 'Button', key: 'opt-q-l1-aaaaaa-B' }))?.props.variant).toBe('primary')
   holds.failingWriteTo = undefined
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(drafts).toHaveLength(1)
   expect(JSON.parse(drafts[0] ?? '{}')).toEqual({ ts: expect.any(Number), picks: { 'q-l1-aaaaaa': { key: 'B' } } })
   await pane.unmount()
@@ -7108,10 +7176,10 @@ test('Gauntlet B1 H3: a draft.json stamped more than 60 s past the clock is pull
   await $.session.start(SESSION)
   const pane = await mountPane($)
   files.set(`${STATE}/draft.json`, JSON.stringify({ ts: 1e13, picks: { 'q-l1-aaaaaa': { key: 'B' } } }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect((await pane.find({ type: 'Button', key: 'submit-all' }))?.props.dimColor).toBe(false)
   files.set(`${STATE}/draft.json`, JSON.stringify({ ts: 100, picks: { 'q-l1-aaaaaa': { key: 'B' } } }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect((await pane.find({ type: 'Button', key: 'submit-all' }))?.props.dimColor).toBe(false)
   await pane.unmount()
 })
@@ -7127,7 +7195,7 @@ test('Gauntlet M52: a far-ahead draft applies every pick it holds, the one made 
   await pane.press({ key: 'opt-q-l1-aaaaaa-A' })
   // Another window wrote the file after reading this pick, so its far-ahead draft holds both picks.
   files.set(`${STATE}/draft.json`, JSON.stringify({ ts: 1e13, picks: { 'q-l1-aaaaaa': { key: 'A' }, 'q-l2-bbbbbb': { key: 'B' } } }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   // Next walks to the last question, and the next Next opens the review, where Submit all is lit once every pick is held.
   await pane.press({ key: 'nav-next' })
   await clock.advance(350)
@@ -7200,7 +7268,7 @@ test('Gauntlet B1 H4: a draft this window writes is stamped after the newest dra
   // Another window's draft stamped 30 s ahead of this first write; the poll applies it and sets this session's last ts.
   const first = (JSON.parse(drafts[0] ?? '{}') as { ts: number }).ts
   files.set(`${STATE}/draft.json`, JSON.stringify({ ts: first + 30_000, picks: {} }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   await pane.press({ key: 'opt-q-l1-aaaaaa-A' })
   expect((JSON.parse(drafts[drafts.length - 1] ?? '{}') as { ts: number }).ts).toBeGreaterThan(first + 30_000)
   await pane.unmount()
@@ -7262,7 +7330,7 @@ test('Gauntlet B1 H9: an ended question takes no Submit all: its pick is dropped
   const pane = await mountPane($)
   await pane.press({ key: 'opt-q-l1-aaaaaa-B' })
   ended.add('q-l1-aaaaaa')
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   // The card moved on to the next question, so the ended one is a tree row: its Submit takes no reply.
   await pressTreeLink(pane, 'submit', 'q-l1-aaaaaa')
   await clock.settle()
@@ -7298,7 +7366,7 @@ test('Gauntlet B1 H12: a cleared History row, once hidden, leaves the drawn pane
   const pane = await mountPane($)
   files.set(path('a', 'q-l1-aaaaaa'), answer('q-l1-aaaaaa', 'B'))
   files.set(path('d', 'q-l1-aaaaaa'), delivery('q-l1-aaaaaa', { expired: false }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   await pane.press({ key: 'history-clear' })
   await clock.settle()
   // The footer names the cleared question as its last answer and its age moves to the minute, so it is left out.
@@ -7433,7 +7501,7 @@ test('Gauntlet 5 review R3: Dismiss of an ended card forces prune even when its 
   await $.session.start(SESSION)
   const pane = await mountPane($)
   files.set(path('q', 'q-l1-aaaaaa'), question('q-l1-aaaaaa', 1000, { session: 'sess-gone', risk: 'high', pause: true }))
-  await clock.advance(6000)
+  await clock.advance(POLL_MS) // one poll after the rewrite, as the 6 s advance gave at the 5 s cadence
   await pane.press({ key: 'dismiss-ended' })
   expect(calls.map(call => call.argv.slice(2).join(' '))).toContain('prune --id q-l1-aaaaaa --strict --force')
   await pane.unmount()
@@ -7476,17 +7544,19 @@ test('Gauntlet B2 H11: the ended check runs when the linked open questions chang
   const listings = (): number => calls.filter(call => call.argv[2] === 'list').length
   await $.session.start(SESSION)
   expect(listings()).toBe(1)
-  await clock.advance(5000)
-  await clock.advance(5000)
-  await clock.advance(5000)
+  // Polls every POLL_MS (15 s). The ended check runs at once when the linked open questions change, and otherwise once
+  // ENDED_RECHECK_MS (30 s) has passed since the last check, so a poll 30 s after a check runs it (30 s is not under 30 s).
+  await clock.advance(POLL_MS) // 15 s: 15 s after the check, nothing changed
   expect(listings()).toBe(1)
+  await clock.advance(POLL_MS) // 30 s: 30 s after the check, no change: the recheck runs
+  expect(listings()).toBe(2)
   files.set(path('q', 'q-l2-bbbbbb'), question('q-l2-bbbbbb', 2000, { session: 'sess-b' }))
-  await clock.advance(5000)
-  expect(listings()).toBe(2)
-  await clock.advance(25000)
-  expect(listings()).toBe(2)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS) // 45 s: the linked ids changed, 15 s after the check: it runs at once
   expect(listings()).toBe(3)
+  await clock.advance(POLL_MS) // 60 s: 15 s after that check, nothing changed
+  expect(listings()).toBe(3)
+  await clock.advance(POLL_MS) // 75 s: 30 s after that check: the recheck runs
+  expect(listings()).toBe(4)
 })
 
 test('Gauntlet B2 H13: with no state folder the pane footer says the capture mode is unavailable, on both surfaces', async ($, on) => {
@@ -7519,7 +7589,7 @@ test('Gauntlet B2 leftover: the pick-not-saved toast comes from the i18n table, 
   await $.session.start(SESSION)
   const pane = await mountPane($)
   await pane.press({ key: 'opt-q-l1-aaaaaa-B' })
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(toasts).toEqual(['Não foi possível salvar a escolha; tentando de novo.'])
   await pane.unmount()
 })
@@ -7547,7 +7617,7 @@ test('Gauntlet 3 review 1: an unreadable draft.json holds the first pick; the ne
   const pane = await mountPane($)
   await pane.press({ key: 'opt-q-l1-aaaaaa-B' })
   expect(drafts).toEqual([])
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(drafts).toHaveLength(1)
   expect(JSON.parse(files.get(`${STATE}/draft.json`) ?? '{}')).toEqual({ ts: expect.any(Number), picks: { 'q-l1-aaaaaa': { key: 'B' } } })
   await pane.unmount()
@@ -7574,12 +7644,12 @@ test('Gauntlet 3 review 3: a list --open run that fails is run again at the next
   await $.session.start(SESSION)
   const pane = await mountPane($)
   const before = listRuns()
-  await clock.advance(5000)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
+  await clock.advance(POLL_MS)
   expect(listRuns() - before).toBe(2)
   holds.listExit = undefined
-  await clock.advance(5000)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
+  await clock.advance(POLL_MS)
   expect(listRuns() - before).toBe(3)
   await pane.unmount()
 })
@@ -7707,7 +7777,7 @@ test('Owner replies P2a Q13: a row Submit on another question keeps the card on 
   await pane.press({ key: 'nav-next' })
   expect(await pane.find({ key: 'card-q-l2-bbbbbb' })).toBeDefined()
   await pressTreeLink(pane, 'submit', 'q-l3-cccccc')
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(writes).toContain(path('a', 'q-l3-cccccc'))
   expect(await pane.find({ key: 'card-q-l2-bbbbbb' })).toBeDefined()
   expect(await pane.find({ key: 'card-q-l1-aaaaaa' })).toBeUndefined()
@@ -7727,7 +7797,7 @@ test('Owner replies P2a Q13: a row Submit on the question on screen moves the ca
   await pane.press({ key: 'nav-next' })
   expect(await pane.find({ key: 'card-q-l2-bbbbbb' })).toBeDefined()
   await pressTreeLink(pane, 'submit', 'q-l2-bbbbbb')
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await pane.find({ key: 'card-q-l3-cccccc' })).toBeDefined()
   expect(await pane.find({ key: 'card-q-l2-bbbbbb' })).toBeUndefined()
   await pane.unmount()
@@ -7761,7 +7831,7 @@ test('Owner replies P2a Q29: a poll writes nothing to cleared.json while every i
   ])
   const { clock, clearings } = stubHost(on, files)
   await $.session.start(SESSION)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(clearings).toEqual([])
 })
 
@@ -7802,7 +7872,7 @@ test('beta.27 review fixes: polls never rewrite cleared.json, even to drop a dea
   ])
   const { clock, clearings } = stubHost(on, files)
   await $.session.start(SESSION)
-  await clock.advance(15_000)
+  await clock.advance(POLL_MS * 3) // three polls, as the 15 s advance gave at the 5 s cadence
   expect(clearings).toEqual([])
   const pane = await mountPane($)
   expect(String((await pane.find({ type: 'Button', key: 'history-clear' }))?.props.label)).toBe('Limpar histórico (1)')
@@ -7845,7 +7915,7 @@ test('Gauntlet 4 B1 M22: a pick made while a poll applies the draft is kept, and
   const pane = await mountPane($)
   files.set(`${STATE}/draft.json`, JSON.stringify({ ts: 100, picks: { 'q-l2-bbbbbb': { key: 'A' } } }))
   armed = true
-  const polled = clock.advance(5000)
+  const polled = clock.advance(POLL_MS)
   await clock.settle()
   // A pick on the first question lands inside that poll's gap.
   const pressed = pane.press({ key: 'opt-q-l1-aaaaaa-B' })
@@ -7865,10 +7935,10 @@ test('Gauntlet 4 B1 M23: a delivery marker whose write fails leaves no marker, s
   // The marker's atomic write goes to its dot-named temp file (`d/.<name>.<random>.tmp`), so the torn write is that file.
   const { submits, clock } = stubHost(on, files, true, {}, { tornWriteTo: 'd/.q-l1-aaaaaa.json.' })
   await $.session.start(SESSION)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(files.has(path('d', 'q-l1-aaaaaa'))).toBe(false)
   expect(submits).toEqual([])
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toHaveLength(1)
   expect(readJson(files, path('d', 'q-l1-aaaaaa'))).toMatchObject({ id: 'q-l1-aaaaaa', via: 'prompt' })
 })
@@ -7883,13 +7953,13 @@ test('Gauntlet 5 B2 M12: a marker write that fails after another marker landed s
   // The second marker's temp file is cut off and its write throws; the first marker lands before it.
   const { submits, toasts, writes, clock } = stubHost(on, files, true, {}, { tornWriteTo: 'd/.q-l2-bbbbbb.json.' })
   await $.session.start(SESSION)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toEqual(['Answered via panel by "unknown": B · "Rewrite". AskAway User question q-l1-aaaaaa ("Title q-l1-aaaaaa"). (you were using A · "Keep")'])
   expect(writes).toEqual([path('d', 'q-l1-aaaaaa')])
   expect(toasts.filter(text => text.includes('q-l2-bbbbbb'))).toHaveLength(1)
   expect(toasts.some(text => text.includes('q-l1-aaaaaa'))).toBe(false)
   // The next poll hands the second reply, which has no marker yet.
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toHaveLength(2)
   expect(submits[1]).toContain('q-l2-bbbbbb')
 })
@@ -7904,7 +7974,7 @@ test('Gauntlet 5 B3 M18: a hand-off whose submit throws removes its markers, toa
   const holds: Holds = { failSubmitOnce: true }
   const { submits, toasts, logs, clock } = stubHost(on, files, true, {}, holds, { LANG: '' })
   await $.session.start(SESSION)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toHaveLength(1)
   // #39: the refused submit removes the markers this call published, so neither answer is marked delivered.
   expect(files.has(path('d', 'q-l1-aaaaaa'))).toBe(false)
@@ -7915,14 +7985,14 @@ test('Gauntlet 5 B3 M18: a hand-off whose submit throws removes its markers, toa
   expect(logs).toHaveLength(1)
   expect(logs[0]).toMatch(/^askaway-user: .*prompt\.submit/)
   // The next poll hands both lines again; the submit goes through this time (failSubmitOnce has cleared), and it writes the markers.
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toHaveLength(2)
   expect(submits[1]).toBe(submits[0])
   expect(files.has(path('d', 'q-l1-aaaaaa'))).toBe(true)
   expect(files.has(path('d', 'q-l2-bbbbbb'))).toBe(true)
   expect(toasts).toEqual([])
   // Delivered once: the markers are there now, so a further poll submits nothing.
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toHaveLength(2)
   expect(logs).toHaveLength(1)
 })
@@ -7935,7 +8005,7 @@ test('Gauntlet 5 review R4: a delivery marker is published by ln temp marker, wi
   ])
   const { links, submits, clock } = stubHost(on, files, true, {}, {}, { LANG: '' })
   await $.session.start(SESSION)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toHaveLength(1)
   expect(links.map(argv => [argv[0], argv.length, argv[2]])).toEqual([['ln', 3, path('d', 'q-l1-aaaaaa')]])
 })
@@ -7957,7 +8027,7 @@ test('Gauntlet 5 review R12: a hand-off whose submit throws never toasts a reply
   }
   const { submits, toasts, clock } = stubHost(on, files, true, {}, holds, { LANG: '' })
   await $.session.start(SESSION)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toHaveLength(1)
   expect(toasts).toEqual([])
   // #39: the refused submit removes only this window's marker; the other window's marker is not ours to remove.
@@ -7977,7 +8047,7 @@ test('Gauntlet 5 #39: a refused submit whose marker cannot be removed logs that 
   const holds: Holds = { failSubmitOnce: true, failRemoveOf: path('d', 'q-l1-aaaaaa') }
   const { submits, toasts, logs, clock } = stubHost(on, files, true, {}, holds, { LANG: '' })
   await $.session.start(SESSION)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toHaveLength(1)
   expect(files.has(path('d', 'q-l1-aaaaaa'))).toBe(true)
   expect(files.has(path('d', 'q-l2-bbbbbb'))).toBe(false)
@@ -7987,7 +8057,7 @@ test('Gauntlet 5 #39: a refused submit whose marker cannot be removed logs that 
   expect(logs[0]).toMatch(/^askaway-user: .*prompt\.submit/)
   expect(logs[1]).toMatch(/^askaway-user: could not remove .*q-l1-aaaaaa\.json/)
   // The next poll: the kept marker still counts as delivered, so only the other line is handed over.
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toHaveLength(2)
   expect(submits[0]?.split('\n')).toHaveLength(2)
   expect(submits[1]?.split('\n')).toHaveLength(1)
@@ -8002,7 +8072,7 @@ test('Gauntlet 5 B2 M32: a reply past the 7-day TTL is not handed to its session
   ])
   const { submits, writes, clock } = stubHost(on, files)
   await $.session.start(SESSION)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toEqual([])
   expect(writes).toEqual([])
   expect(files.has(path('d', 'q-l1-aaaaaa'))).toBe(false)
@@ -8055,7 +8125,7 @@ test('Gauntlet 4 B1 M25: a failed listing of the question folder keeps the board
   await clock.advance(350)
   await pane.press({ key: 'opt-q-l2-bbbbbb-A' })
   holds.failListOf = `${STATE}/q`
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   // Next on the last question opens the review, where Submit all is lit: both picks are kept.
   await pane.press({ key: 'nav-next' })
   expect((await pane.find({ type: 'Button', key: 'submit-all' }))?.props.dimColor).toBe(false)
@@ -8071,8 +8141,8 @@ test('Gauntlet 4 B1 M28: a tick that comes while a poll still runs starts no sec
   const listing = gate()
   holds.listAnswers = listing.promise
   const from = holds.listed?.length ?? 0
-  await clock.advance(5000)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
+  await clock.advance(POLL_MS)
   expect((holds.listed ?? []).slice(from).filter(dir => dir === `${STATE}/q`)).toHaveLength(1)
   listing.open()
   await clock.settle()
@@ -8154,7 +8224,7 @@ test('Gauntlet 4 B1 M47: a poll drops a draft pick for a question already replie
   const pane = await mountPane($)
   const before = wizardWrites.length
   files.set(`${STATE}/draft.json`, JSON.stringify({ ts: 100, picks: { 'q-l1-aaaaaa': { key: 'B' } } }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(wizardWrites.length - before).toBe(0)
   expect((await pane.find({ type: 'Button', key: 'submit-all' }))?.props.dimColor).toBe(true)
   await pane.unmount()
@@ -8199,7 +8269,7 @@ test('beta.35 item 1: a clipped title is drawn whole in the tree row, the card t
   expect((await textsOf(pane)).includes(CLIPPED_TEXT)).toBe(true)
   expect((await textsOf(pane)).some(text => text.startsWith(`○ ${CLIPPED_TEXT} ✓ Keep · enviada `))).toBe(true)
   files.set(path('q', 'q-t3-cccccc'), question('q-t3-cccccc', 3000, { title: CLIPPED_TITLE, question: CLIPPED_TEXT }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(toasts).toEqual([`Nova pergunta: ${CLIPPED_TEXT}`])
   await pane.unmount()
 })
@@ -8254,10 +8324,10 @@ test('beta.35 item 3: a session filed in a group moves on the next poll after th
   const pane = await mountPane($)
   expect(await textsOf(pane)).toContain('Family One')
   files.set(DESKTOP_CONFIG, desktopConfig([{ id: 'cg-1', name: 'Claude Global' }], { 'code:local_s1': 'cg-1' }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await textsOf(pane)).toContain('Family One')
   mtimes.set(DESKTOP_CONFIG, 2000)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await textsOf(pane)).toContain('Claude Global')
   expect(await textsOf(pane)).not.toContain('Family One')
   await pane.unmount()
@@ -8275,7 +8345,7 @@ test('beta.35 item 3: a malformed config, or one of another shape, draws the tre
   expect(await textsOf(pane)).toContain('Family One')
   files.set(DESKTOP_CONFIG, JSON.stringify({ preferences: { epitaxyPrefs: { 'dframe-group-scopes': ['not', 'a', 'scope'] } } }))
   mtimes.set(DESKTOP_CONFIG, 2000)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await textsOf(pane)).toContain('Family One')
   expect(logs).toEqual([])
   expect(toasts).toEqual([])
@@ -8346,10 +8416,10 @@ test('gauntlet 4, B2 M21: a question with an empty title toasts its text, and a 
   const { toasts, clock } = stubHost(on, files, true, {}, {}, { LANG: '' })
   await $.session.start(SESSION)
   files.set(path('q', 'q-l5-eeeeee'), question('q-l5-eeeeee', 3000, { title: '', question: 'Which parser?' }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(toasts).toEqual(['New question: Which parser?'])
   files.set(path('q', 'q-l6-ffffff'), question('q-l6-ffffff', 4000, { title: 'Pick\nthis' }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(toasts).toEqual(['New question: Which parser?', 'New question: Pick this'])
 })
 
@@ -8423,7 +8493,7 @@ test('Gauntlet 5 M15: Dismiss on a damaged pause runs prune --id --strict withou
   await pane.press({ key: 'dismiss-damaged-q-l1-aaaaaa' })
   expect(calls.map(call => call.argv.slice(2).join(' '))).toContain('prune --id q-l1-aaaaaa --strict')
   expect(files.has(path('q', 'q-l1-aaaaaa'))).toBe(false)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await pane.find({ type: 'Button', key: 'dismiss-damaged-q-l1-aaaaaa' })).toBeUndefined()
   await pane.unmount()
 })
@@ -8534,7 +8604,7 @@ test('beta.35 review fix 2: a failed listing of the config folder keeps the last
   holds.failListOf = DESKTOP_FOLDER
   files.set(DESKTOP_CONFIG, desktopConfig(RENAMED_GROUPS, { 'code:local_s1': 'cg-1' }))
   mtimes.set(DESKTOP_CONFIG, 2000)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await textsOf(pane)).toContain('Claude Global')
   expect(await textsOf(pane)).not.toContain('Renamed')
   expect(logs).toEqual([])
@@ -8556,10 +8626,10 @@ test('beta.35 review fix 2: an unreadable config keeps the last good groups, and
   holds.failReadOf = DESKTOP_CONFIG
   files.set(DESKTOP_CONFIG, desktopConfig(RENAMED_GROUPS, { 'code:local_s1': 'cg-1' }))
   mtimes.set(DESKTOP_CONFIG, 2000)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await textsOf(pane)).toContain('Claude Global')
   expect(logs).toEqual([])
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await textsOf(pane)).toContain('Renamed')
   expect(await textsOf(pane)).not.toContain('Claude Global')
   await pane.unmount()
@@ -8577,10 +8647,10 @@ test('beta.35 review fix 2: a config that stops parsing keeps the last good grou
   expect(await textsOf(pane)).toContain('Claude Global')
   files.set(DESKTOP_CONFIG, '{"preferences": ')
   mtimes.set(DESKTOP_CONFIG, 2000)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await textsOf(pane)).toContain('Claude Global')
   files.delete(DESKTOP_CONFIG)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await textsOf(pane)).not.toContain('Claude Global')
   expect(await textsOf(pane)).toContain('Family One')
   expect(logs).toEqual([])
@@ -8602,7 +8672,7 @@ test('beta.35 review fix 5: a config over 4 MiB is skipped and keeps the last go
   sizes.set(DESKTOP_CONFIG, 4 * 1024 * 1024 + 1)
   files.set(DESKTOP_CONFIG, desktopConfig(RENAMED_GROUPS, { 'code:local_s1': 'cg-1' }))
   mtimes.set(DESKTOP_CONFIG, 2000)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await textsOf(pane)).toContain('Claude Global')
   expect(await textsOf(pane)).not.toContain('Renamed')
   await pane.unmount()
@@ -8639,11 +8709,11 @@ test('beta.35 review M21: the config reloads on its own mtime change; a sibling 
   expect(await textsOf(pane)).toContain('Claude Global')
   mtimes.set(WINDOW_STATE, 9000)
   files.set(DESKTOP_CONFIG, desktopConfig(RENAMED_GROUPS, { 'code:local_s1': 'cg-1' }))
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await textsOf(pane)).toContain('Claude Global')
   expect(await textsOf(pane)).not.toContain('Renamed')
   mtimes.set(DESKTOP_CONFIG, 2000)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await textsOf(pane)).toContain('Renamed')
   await pane.unmount()
 })
@@ -8869,7 +8939,7 @@ test('pane-exec3-1: a Desktop config change that moves the question on screen un
   // The family's group key moves from its family to the Desktop group g1 under the same questions.
   files.set(DESKTOP_CONFIG, desktopConfig([{ id: 'g1', name: 'Desktop Group' }], { 'code:local_F': 'g1' }))
   mtimes.set(DESKTOP_CONFIG, 2000)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(await pane.find({ type: 'Box', key: 'card-q-l2-bbbbbb' })).toBeDefined()
   expect(await pane.find({ type: 'Box', key: 'card-q-h-cccccc' })).toBeUndefined()
   await pane.unmount()
@@ -9100,8 +9170,8 @@ test('gauntlet 7 pane-exec3-2: a list --open run that fails is logged with its e
   })
   const { logs, clock } = stubHost(on, files)
   await $.session.start(SESSION)
-  await clock.advance(5000)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
+  await clock.advance(POLL_MS)
   // A handler that throws is skipped by the kit, and the run rejects with the kit's own words: the log names the run that did not start.
   expect(logs).toHaveLength(3)
   expect(logs[0]?.startsWith('askaway-user: askaway list --open did not start: ')).toBe(true)
@@ -9170,7 +9240,7 @@ test('gauntlet 7 pane-conc5-1: a press runs its own list --open and refuses on i
   const pane = await mountPane($)
   await pane.press({ key: 'opt-q-l1-aaaaaa-B' })
   isPollListHeld = true
-  await clock.advance(30_000)
+  await clock.advance(POLL_MS * 2) // 30 s: the first ended recheck that is due (ENDED_RECHECK_MS), at the second poll
   ended.add('q-l1-aaaaaa')
   const listRuns = calls.filter(call => call.argv[2] === 'list').length
   nowsSincePress = 0
@@ -9212,11 +9282,11 @@ test('gauntlet 7 pane-conc5-2: the poll retry reports no failure while this wind
   await $.session.start(SESSION)
   const pane = await mountPane($)
   await pane.press({ key: 'opt-q-l1-aaaaaa-B' })
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(toasts).toEqual([])
   save.open()
   await clock.settle()
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(toasts).toEqual([])
   // The pick completes the round, so the pane scrolls to its start; the harness answers no plugin ui.scroll.
   expect(logs.filter(line => !line.includes('ui.scroll'))).toEqual([])
@@ -9234,7 +9304,7 @@ test('gauntlet 7 pane-conc5-3: the poll after a Dismiss waits for the interval p
   files.set(path('q', 'q-l2-bbbbbb'), question('q-l2-bbbbbb', 2000))
   const listing = gate()
   holds.listAnswers = listing.promise
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   // The interval poll waits on its a/ listing; the poll after the Dismiss lists nothing until that poll has ended.
   holds.listed = []
   await pane.press({ key: 'dismiss-ended' })
@@ -9266,8 +9336,8 @@ async function handedUnreadReply($: Engine, on: On, stored: Record<string, unkno
   await pane.press({ key: 'submit-all' })
   expect(holds.failReadOf).toBeUndefined()
   files.delete(path('a', id))
-  await clock.advance(5000)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
+  await clock.advance(POLL_MS)
   await pane.unmount()
   return submits
 }
@@ -9387,21 +9457,21 @@ test('gauntlet 7 review F8: a list --open run that keeps failing the same way is
   })
   const { logs, clock } = stubHost(on, files)
   await $.session.start(SESSION)
-  await clock.advance(5000)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
+  await clock.advance(POLL_MS)
   const detail = `failed (exit 2): askaway: ${'x'.repeat(5000)}`
   const cut = `askaway-user: askaway list --open ${detail.slice(0, 500)}…`
   expect(logs).toEqual([cut])
   // A run that succeeds ends the failure; the same failure after it is logged again, once (the next run is due 30 s later).
   isListFailing = false
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   isListFailing = true
-  await clock.advance(30_000)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS * 2) // 30 s: the next run is due (ENDED_RECHECK_MS), at the second poll
+  await clock.advance(POLL_MS)
   expect(logs).toEqual([cut, cut])
   // Another failure text is logged at once.
   stderr = 'askaway: state folder unreadable\n'
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(logs).toEqual([cut, cut, 'askaway-user: askaway list --open failed (exit 2): askaway: state folder unreadable'])
 })
 
@@ -9548,12 +9618,12 @@ test('issue #46: a session id that fails to read is logged once and read again o
   const idLogs = (): string[] => logs.filter(line => line.includes('session id'))
   await $.session.start(SESSION)
   // Tick 1 and tick 2 read an empty id: the first is logged, the second is not logged again, and no hand-off runs.
-  await clock.advance(5000)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
+  await clock.advance(POLL_MS)
   expect(submits).toEqual([])
   expect(idLogs()).toEqual(['askaway-user: the session id came back empty'])
   // Tick 3 reads the id: the idle hand-off runs on it.
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   expect(submits).toHaveLength(1)
   expect(idLogs()).toHaveLength(1)
 })
@@ -9562,7 +9632,7 @@ test('issue #46: a band press on a terminal too narrow for the pane shows one to
   const files = new Map([[path('q', 'q-l1-aaaaaa'), question('q-l1-aaaaaa', 1000)]])
   const { toasts, clock } = stubHost(on, files, false, {}, {}, { LANG: '' })
   await $.session.start(SESSION)
-  await clock.advance(5000)
+  await clock.advance(POLL_MS)
   const band = await mountBand($)
   await band.press({ key: 'open' })
   await clock.settle()

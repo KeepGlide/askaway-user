@@ -12,7 +12,42 @@ Hook modes fail open: any error exits 0 with no output, except the pause guard, 
 import os
 import sys
 
+NEWER_PYTHON_NAMES = ("python3.12", "python3.13", "python3.14")
+NEWER_PYTHON_FOLDERS = ("/usr/bin", "/opt/homebrew/bin", "/usr/local/bin", "~/.local/bin")  # after PATH: an app's PATH may hold none
+NEWER_PYTHON_PROBE = "import sys; print(sys.executable if sys.version_info >= (3, 12) else '')"
+
+
+def _runnable(path):
+    return os.path.isabs(path) and os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def _newer_python():
+    """The program behind the first of these names that runs Python 3.12 or newer, or None. It is asked first, since a
+    restart cannot come back: a version manager's shim starts and then fails when no version is chosen. A relative PATH
+    entry is skipped: it would run a file of the project the session is in. No time limit: a slow Python skipped here
+    would leave the guard off without a word, while a hook that takes too long is a denied call."""
+    import subprocess  # here, so that only a restart pays for it before the version check
+    folders = os.environ.get("PATH", "").split(os.pathsep) + [os.path.expanduser(folder) for folder in NEWER_PYTHON_FOLDERS]
+    for path in [os.path.join(folder, name) for folder in folders for name in NEWER_PYTHON_NAMES]:
+        if _runnable(path):
+            try:
+                probe = subprocess.run([path, "-I", "-S", "-c", NEWER_PYTHON_PROBE], stdin=subprocess.DEVNULL, check=True,
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            except (OSError, subprocess.SubprocessError):
+                continue
+            program = os.fsdecode(probe.stdout).strip()
+            if _runnable(program):
+                return program
+    return None
+
+
 if sys.version_info < (3, 12):  # runs before any statement that could fail on an older Python
+    newer = _newer_python() if __name__ == "__main__" else None
+    if newer is not None:  # macOS: python3 is Apple's 3.9. The hooks, the pane and the CLI all call python3
+        try:
+            os.execv(newer, [newer, os.path.abspath(__file__)] + sys.argv[1:])
+        except OSError:
+            pass
     print('{"error": "askaway needs Python 3.12 or newer"}', file=sys.stderr)
     sys.exit(0)
 
@@ -307,9 +342,13 @@ TITLE_FIELDS: Final = (("custom-title", "customTitle"), ("agent-name", "agentNam
 TITLE_FIELD_BY_TYPE: Final = dict(TITLE_FIELDS)
 TITLE_LINE: Final = re.compile(r'"(?:custom-title|agent-name|ai-title)"')
 DAY_MS: Final = 86_400_000
-DEFAULT_PRUNE_DAYS: Final = 30
+DEFAULT_PRUNE_DAYS: Final = 2
 PRUNE_DAYS_ENV: Final = "ASKAWAY_PRUNE_DAYS"
-PRUNE_DAYS_TEXT: Final = re.compile(r"[0-9]{1,6}")
+DEFAULT_KEEP_CLOSED: Final = 30  # the newest closed items the prune keeps, whatever their age
+OWED_PRUNE_DAYS: Final = 30  # the shortest window of a closed item a session still waits for (an unclaimed lapse, a subagent copy)
+KEEP_CLOSED_ENV: Final = "ASKAWAY_KEEP_CLOSED"
+PRUNE_DAYS_TEXT: Final = re.compile(r"[0-9]{1,6}")  # a whole number of days, or of closed items to keep
+ARCHIVE_FOLDER: Final = "archive"  # one <YYYY-MM>.jsonl per UTC month: the items prune removes, as rows
 UNDELIVERED_TTL_MS: Final = 7 * DAY_MS
 PRUNE_INTERVAL_S: Final = 86_400
 PRUNE_STAMP: Final = "last_prune"  # the daily cleanup's stamp file, in the state folder
@@ -2045,10 +2084,20 @@ def _settled_ts(item_id: str, status: str) -> int | None:
     return None
 
 
+def _whole_number_env(name: str, default: int) -> int:
+    """The env value when it is a whole number (1 to 6 digits, surrounding spaces ignored), else the default."""
+    text = os.environ.get(name, "").strip()
+    return int(text) if PRUNE_DAYS_TEXT.fullmatch(text) else default
+
+
 def prune_days() -> int:
-    """The retention window: ASKAWAY_PRUNE_DAYS when it is a whole number of days, else 30."""
-    text = os.environ.get(PRUNE_DAYS_ENV, "").strip()
-    return int(text) if PRUNE_DAYS_TEXT.fullmatch(text) else DEFAULT_PRUNE_DAYS
+    """The retention window: ASKAWAY_PRUNE_DAYS when it is a whole number of days, else 2."""
+    return _whole_number_env(PRUNE_DAYS_ENV, DEFAULT_PRUNE_DAYS)
+
+
+def keep_closed() -> int:
+    """The closed items the prune keeps: ASKAWAY_KEEP_CLOSED when it is a whole number, else 30."""
+    return _whole_number_env(KEEP_CLOSED_ENV, DEFAULT_KEEP_CLOSED)
 
 
 def _unreadable_answers() -> list[str]:
@@ -2075,32 +2124,96 @@ def _withdrawn_ids(entries: Sequence[Mapping[str, Any]]) -> list[str]:
     return [entry["id"] for entry in entries if _withdrawn_unpaused(entry)]
 
 
-def _remove_withdrawn(item_ids: Sequence[str]) -> list[str]:
-    """Remove each withdrawn question that still holds no pause, under the ask lock: a repeat that pauses one
-    between the listing and the removal keeps it. Returns the ids removed."""
+def _append_archive(row: Mapping[str, Any], archived_ms: int) -> None:
+    """Append the row to the archive file of its UTC month, flushed and synced. Raises OSError when it cannot be written."""
+    folder = state_home() / ARCHIVE_FOLDER
+    _make_folder(folder)
+    month = datetime.fromtimestamp(archived_ms / 1000, timezone.utc).strftime("%Y-%m")
+    path = folder / f"{month}.jsonl"
+    created = not os.path.lexists(path)
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    if created:
+        _sync_published(folder, "archive file")
+
+
+def _archive_item(item_id: str, entry: Mapping[str, Any]) -> bool:
+    """Archive one item, then remove its files. The line is written first: an item whose line cannot be written stays
+    for the next prune, and an item whose files cannot be removed is not archived. True when the item was removed."""
+    if not _removable(_present_files(item_id)):
+        return False
+    archived_ms = now_ms()
+    row = {**_item_row(entry), "delivery": read_json(item_path("d", item_id)), "archived_at": archived_ms}
+    try:
+        _append_archive(row, archived_ms)
+    except OSError:
+        return False
+    return _remove_item(item_id)
+
+
+def _archive_remove(item_ids: Sequence[str], still_due: Callable[[Mapping[str, Any]], bool]) -> list[str]:
+    """Archive and remove each item once, in order, under the ask lock. still_due re-reads the question under the lock,
+    so a repeat that pauses a withdrawn question between the listing and the removal keeps it. Returns the ids removed."""
     with _ask_lock():
         removed: list[str] = []
         for item_id in dict.fromkeys(item_ids):
             entry = read_json(item_path("q", item_id))
-            if (entry is not None and _question_matches(item_id, entry) and _withdrawn_unpaused(entry)
-                    and _remove_item(item_id)):
+            if entry is not None and _question_matches(item_id, entry) and still_due(entry) and _archive_item(item_id, entry):
                 removed.append(item_id)
         return removed
 
 
-def _closed_ids(days: int, entries: Sequence[Mapping[str, Any]]) -> list[str]:
-    """The closed items whose closing time is older than the window."""
-    cutoff = now_ms() - days * DAY_MS
-    ids: list[str] = []
+def _is_closed(entry: Mapping[str, Any]) -> bool:
+    return item_status(entry["id"])[0] in CLOSED_STATUSES
+
+
+def _remove_closed(item_ids: Sequence[str]) -> list[str]:
+    """Archive and remove each closed item that is still closed. Returns the ids removed."""
+    return _archive_remove(item_ids, _is_closed)
+
+
+def _remove_withdrawn(item_ids: Sequence[str]) -> list[str]:
+    """Archive and remove each withdrawn question that still holds no pause. Returns the ids removed."""
+    return _archive_remove(item_ids, _withdrawn_unpaused)
+
+
+def _still_owed(entry: Mapping[str, Any]) -> bool:
+    """Does a session still wait for a line of this closed item: a ttl lapse its session has not claimed yet (no d/ marker),
+    or the asking subagent's own copy (s/) not written yet?"""
+    item_id = entry["id"]
+    if read_json(item_path("d", item_id)) is None:
+        return True
+    return _subagent_asker(entry) is not None and not _subagent_copy_closed(item_id)
+
+
+def _closed_ids(days: int, keep: int, entries: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The closed items the window or the cap removes: settled before the window, or not among the newest keep closed
+    items by settled time (ties by id). A closed item whose settled time does not read is never removed. An item a session
+    still waits for (_still_owed) is outside the cap and keeps a window of at least OWED_PRUNE_DAYS, so its line is not lost."""
+    now = now_ms()
+    cutoff = now - days * DAY_MS
+    owed_cutoff = now - max(days, OWED_PRUNE_DAYS) * DAY_MS
+    settled_by_id: dict[str, int] = {}
+    owed_ids: list[str] = []
     for entry in entries:
-        status = item_status(entry["id"])[0]
-        # Only closed items: an undelivered or unexpired record is never pruned, whatever the window.
+        item_id = entry["id"]
+        status = item_status(item_id)[0]
+        # Only closed items: an undelivered or unexpired record is never pruned, whatever the window or the cap.
         if status not in CLOSED_STATUSES:
             continue
-        settled = _settled_ts(entry["id"], status)
-        if settled is not None and settled < cutoff:
-            ids.append(entry["id"])
-    return ids
+        settled = _settled_ts(item_id, status)
+        if settled is None:
+            continue
+        if _still_owed(entry):
+            if settled < owed_cutoff:
+                owed_ids.append(item_id)
+            continue
+        settled_by_id[item_id] = settled
+    newest = set(sorted(settled_by_id, key=lambda item_id: (-settled_by_id[item_id], item_id))[:keep])
+    return [*(item_id for item_id, settled in settled_by_id.items() if settled < cutoff or item_id not in newest), *owed_ids]
 
 
 def _remove_all(item_ids: Sequence[str]) -> list[str]:
@@ -2114,18 +2227,21 @@ def _would_remove(item_ids: Sequence[str]) -> list[str]:
     return [item_id for item_id in dict.fromkeys(item_ids) if _removable(_present_files(item_id))]
 
 
-def cmd_prune(days: int, dry_run: bool) -> dict[str, Any]:
+def cmd_prune(days: int, keep: int, dry_run: bool) -> dict[str, Any]:
     if days < 0:
         raise ValueError("--days must not be negative")
+    if keep < 0:
+        raise ValueError("--keep must not be negative")
     if not dry_run:
         _remove_stale_temps()
     entries, damaged = load_questions()
     # Damaged files are cleared whatever the window: the user's way out of a pause.
-    candidates = [*sorted({*damaged, *_unreadable_answers()}), *_orphan_ids(), *_closed_ids(days, entries)]
+    candidates = [*sorted({*damaged, *_unreadable_answers()}), *_orphan_ids()]
+    closed_ids = _closed_ids(days, keep, entries)
     withdrawn_ids = _withdrawn_ids(entries)
     if dry_run:
-        return {"dry_run": True, "would_remove_ids": _would_remove([*candidates, *withdrawn_ids])}
-    removed = [*_remove_all(candidates), *_remove_withdrawn(withdrawn_ids)]
+        return {"dry_run": True, "would_remove_ids": _would_remove([*candidates, *closed_ids, *withdrawn_ids])}
+    removed = [*_remove_all(candidates), *_remove_closed(closed_ids), *_remove_withdrawn(withdrawn_ids)]
     return {"removed": len(removed), "removed_ids": removed}
 
 
@@ -2225,13 +2341,18 @@ def cmd_wait(item_id: str, timeout: float) -> dict[str, Any]:
     return reply
 
 
+def _item_row(entry: Mapping[str, Any]) -> dict[str, Any]:
+    """The row of a question: its id, status, question and answer record (the archive adds the delivery)."""
+    item_id = entry["id"]
+    return {"id": item_id, "status": item_status(item_id)[0], "question": entry,
+            "answer": read_json(item_path("a", item_id))}
+
+
 def cmd_export(since: str | None, fmt: str) -> str:
     """Every question with its answer record, newest first, and a row per damaged question; questions asked before --since are left out."""
     cutoff = since_cutoff(since) if since is not None else 0
     entries, damaged = load_questions()
-    rows = [{"id": entry["id"], "status": item_status(entry["id"])[0], "question": entry,
-             "answer": read_json(item_path("a", entry["id"]))}
-            for entry in entries if entry["ts"] >= cutoff]
+    rows = [_item_row(entry) for entry in entries if entry["ts"] >= cutoff]
     rows.extend({"id": item_id, "status": STATUS_DAMAGED, "question": None, "answer": None, "damaged": True}
                 for item_id in damaged)
     return render_export(rows, fmt)
@@ -2356,7 +2477,7 @@ def _prune_command(args: argparse.Namespace) -> dict[str, Any]:
         return cmd_prune_id(args.item_id, args.force)
     if args.force:
         raise ValueError("--force needs --id")
-    return cmd_prune(args.days, args.dry_run)
+    return cmd_prune(args.days, args.keep, args.dry_run)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -2405,6 +2526,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     prune = commands.add_parser("prune")
     prune.add_argument("--days", type=int, default=prune_days())
+    prune.add_argument("--keep", type=int, default=keep_closed())
     prune.add_argument("--id", dest="item_id")
     prune.add_argument("--force", action="store_true")
     prune.add_argument("--dry-run", action="store_true")
@@ -3578,9 +3700,11 @@ class _LineFacts:
     def __init__(self) -> None:
         self.reaches = False  # a word names a path inside a state folder, or an ln or a read find names a folder above one
         self.found = False  # a find searches a folder above a state folder: what xargs feeds may be a path inside it
+        self.forks = False  # a cd lands in another folder when its .. is folded off the text before the links
         # the place of each link the line makes (the real folder it sits in, and its name) -> the real path it points
         # to, or "" when that path cannot be placed. A link made in the line is not on disk yet when the line is read.
         self.links: dict[str, str] = {}
+        self.spellings: dict[str, str] = {}  # that same place -> the path as the line wrote it, which code may name
         self.aliases: dict[str, str] = {}  # alias name -> its text
         self.settled: dict[str, str] = {}  # variable name -> the literal value the line sets it to once (_settled_variables)
 
@@ -3591,7 +3715,7 @@ class _ShellScan:
 
     def __init__(self, cwd: str, exported: Mapping[str, str], roots: tuple[str, ...], cwd_known: bool = True,
                  written: list[str] | None = None, depth: int = 0, *, hinted: bool | None = None, prose: bool = False,
-                 strict: bool = False, fed: _FedTexts | None = None,
+                 strict: bool = False, fed: _FedTexts | None = None, pwd: str | None = None, follows_pwd: bool = False,
                  variables: Mapping[str, str] | None = None, line: "_LineFacts | None" = None) -> None:
         self.line: _LineFacts = _LineFacts() if line is None else line  # what the whole line holds; nested scans share it
         self.hinted = hinted  # does the whole command mention the state folder? set by the first text() call
@@ -3599,6 +3723,8 @@ class _ShellScan:
         self.prose = prose  # is this text inside a git or gh command, whose heredoc is message text?
         self.depth = depth  # how many scans enclose this one; past SCAN_DEPTH_LIMIT the scan denies instead of recursing
         self.cwd = cwd
+        self.pwd = cwd if pwd is None else pwd  # the shell's $PWD: links kept by name, each .. folded off the text
+        self.follows_pwd = follows_pwd  # does a cd go where $PWD leads, or where the system follows its operand?
         self.cwd_known = cwd_known  # False once a directory change the guard cannot follow has run
         self.exported = dict(exported)
         self.roots = roots
@@ -3736,13 +3862,14 @@ class _ShellScan:
                 expanded = _expand(text, str(DEFAULT_HOME))
                 if os.sep not in expanded or (not self.cwd_known and not os.path.isabs(expanded)):
                     continue
-                path = self._resolved(expanded)
-                above = text in wide and not EXPANSION.search(expanded) and _above(path, self.roots)
-                if _inside(path, self.roots) or (above and read):
-                    self.line.reaches = True
-                    return
-                if above:
-                    self.line.found = True
+                readings = (expanded, self._folded(expanded)) if os.pardir in expanded else (expanded,)
+                for path in map(self._resolved, readings):
+                    above = text in wide and not EXPANSION.search(expanded) and _above(path, self.roots)
+                    if _inside(path, self.roots) or (above and read):
+                        self.line.reaches = True
+                        return
+                    if above:
+                        self.line.found = True
 
     def _unaliased(self, simple: _Simple) -> tuple[_Simple, str | None]:
         """The command with an alias the line defined read in place of its first word, as the shell reads it (an alias
@@ -3821,7 +3948,7 @@ class _ShellScan:
         whole command hints."""
         return _ShellScan(self.cwd, exported, self.roots, self.cwd_known, self.written, self.depth + 1,
                           hinted=self.hinted, strict=self.strict, prose=self.prose or prose, fed=self.fed,
-                          variables=self.variables, line=self.line)
+                          variables=self.variables, line=self.line, pwd=self.pwd, follows_pwd=self.follows_pwd)
 
     def _directory_untracked(self, name: str, argv: Sequence[str], env: Mapping[str, str]) -> bool:
         """Does the command move this shell's directory where the scan cannot follow it?
@@ -3871,7 +3998,8 @@ class _ShellScan:
             return None
         if self.cwd_known and _inside(self._resolved(os.curdir), self.roots):
             return STATE_DENIED
-        linked = any(place in code and (not target or _inside(target, self.roots) or _above(target, self.roots))
+        linked = any((place in code or self.line.spellings[place] in code)
+                     and (not target or _inside(target, self.roots) or _above(target, self.roots))
                      for place, target in self.line.links.items())
         return STATE_DENIED if linked else None
 
@@ -3938,6 +4066,7 @@ class _ShellScan:
             if UNPLACED.search(place):
                 continue
             key = self._place(place)
+            self.line.spellings[key] = os.path.join(self.cwd, place).rstrip(os.sep)  # code names it as written
             if name != "ln":
                 if (moved := self.line.links.get(self._place(source))) is not None:
                     self.line.links[key] = moved  # the link itself was moved or copied: it points where it did
@@ -4021,6 +4150,16 @@ class _ShellScan:
             # A relative word cannot be placed. After a cd to a variable it counts only in a command that names the
             # state folder; after any other untracked change (pushd, cd -, popd, CDPATH, source, eval) it always counts.
             return self.strict or bool(self.hinted)
+        # node and a shell's cd fold a .. off the text, the system follows a link before it: either reading counts
+        return self._reading_hits(expanded, delete=delete) or (
+            os.pardir in expanded and self._reading_hits(self._folded(expanded), delete=delete))
+
+    def _folded(self, expanded: str) -> str:
+        """The absolute path of a word with each .. folded off the text, before any link is followed."""
+        return os.path.normpath(os.path.join(self.cwd, expanded))
+
+    def _reading_hits(self, expanded: str, *, delete: bool) -> bool:
+        """_hits_state for one reading of the word."""
         path = self._resolved(expanded)
         climbed = self._walk(expanded)[0]  # a .. after a $ or { can climb back into the folder
         glob = GLOB.search(expanded)
@@ -4065,8 +4204,15 @@ class _ShellScan:
         target = self._directory_after(name, argv)
         self.cwd_known = target is not None
         self.strict = target is None and (self.strict or not self._variable_operand(argv))
-        if target is not None:
-            self.cwd = target
+        if target is None:
+            return
+        # a shell folds a .. off the text (cd /tmp/.. is /) unless an option (-P, chaselinks) has it follow the links
+        # first, and the scan cannot tell which: a line where the two part is read both ways (bash_tamper_reason).
+        # The folder is fixed here, as the shell's is: a later ln of the line does not move it.
+        followed, self.pwd = target
+        folded = followed if self.pwd == followed else self._walk(self.pwd)[0]  # the same text is the same folder
+        self.line.forks = self.line.forks or folded != followed
+        self.cwd = folded if self.follows_pwd else followed
 
     @staticmethod
     def _variable_operand(argv: Sequence[str]) -> bool:
@@ -4074,17 +4220,19 @@ class _ShellScan:
         operands = [_unquote(word) for word in argv[1:] if not DIRECTORY_OPTION.fullmatch(_unquote(word))]
         return len(operands) == 1 and "$" in operands[0]
 
-    def _directory_after(self, name: str, argv: Sequence[str]) -> str | None:
-        """The directory a cd or pushd leaves, or None: popd, a swap, cd -, a variable, a glob, or more operands."""
+    def _directory_after(self, name: str, argv: Sequence[str]) -> tuple[str, str] | None:
+        """The folder a cd or pushd reaches with the links followed and the $PWD it leaves, or None: popd, a swap,
+        cd -, a variable, a glob, or more operands."""
         operands = [_unquote(word) for word in argv[1:] if not DIRECTORY_OPTION.fullmatch(_unquote(word))]
         if name == "popd" or len(operands) > 1:
             return None
         if not operands:
-            return None if name == "pushd" else str(Path.home())
+            home = str(Path.home())
+            return None if name == "pushd" else (home, home)
         target = _directory_operand(operands[0])
         if target is None or (not self.cwd_known and not os.path.isabs(target)):
             return None
-        return self._walk(target)[0]
+        return self._walk(target)[0], os.path.normpath(os.path.join(self.pwd, target))
 
 
 def _working_directory() -> str | None:
@@ -4106,9 +4254,13 @@ def bash_tamper_reason(command: str) -> str | None:
     if len(command) > SCAN_SIZE_LIMIT:
         return TOO_LONG_DENIED
     try:
-        if cwd is None:
-            return _ShellScan(os.sep, {}, _state_roots(), cwd_known=False, strict=True).text(command)
-        return _ShellScan(cwd, {}, _state_roots()).text(command)
+        for follows_pwd in (False, True):  # the second reading only where a cd of the line parts them
+            scan = _ShellScan(cwd or os.sep, {}, _state_roots(), cwd_known=cwd is not None, strict=cwd is None,
+                              follows_pwd=follows_pwd)
+            reason = scan.text(command)
+            if reason is not None or not scan.line.forks:
+                break
+        return reason
     except Exception:  # noqa: BLE001 - fail closed: a scan that cannot finish allows nothing
         return UNREADABLE_DENIED
 
@@ -4121,8 +4273,11 @@ def _file_tamper_reason(tool_input: Mapping[str, Any]) -> str | None:
     cwd = _working_directory()
     if cwd is None and not os.path.isabs(path):
         return STATE_DENIED  # a deleted working directory: the path cannot be placed, as in the strict Bash scan
-    path = os.path.realpath(os.path.join(cwd or os.sep, path))
-    return STATE_DENIED if _inside(path, _state_roots()) else None
+    path = os.path.join(cwd or os.sep, path)
+    # the system follows a link before a .. after it; the file tools fold the .. off the text first
+    readings = (os.path.realpath(path), os.path.realpath(os.path.normpath(path)))
+    roots = _state_roots()
+    return STATE_DENIED if any(_inside(reading, roots) for reading in readings) else None
 
 
 def _tamper_denial(event: Mapping[str, Any]) -> HookOutput:
@@ -4546,7 +4701,8 @@ def _maybe_prune() -> None:
             return
         with contextlib.suppress(OSError):
             _remove_stale_temps()
-            _remove_all(_closed_ids(prune_days(), load_questions()[0]))  # never a damaged file: the user clears those
+            entries = load_questions()[0]
+            _remove_closed(_closed_ids(prune_days(), keep_closed(), entries))  # never a damaged file: the user clears those
             _remove_all(_orphan_ids())
         with contextlib.suppress(OSError):  # its own block: a failed sweep above must not keep the withdrawn questions
             _remove_withdrawn(_withdrawn_ids(load_questions()[0]))

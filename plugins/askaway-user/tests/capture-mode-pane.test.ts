@@ -4,6 +4,7 @@ import { expect, mock, test, type Engine } from 'claude-code/testing'
 import { MODE_COLOR } from '../hooks/look'
 import { t } from '../hooks/i18n'
 import { captureModeFile, modeChangedText, modeCommandText } from '../hooks/model'
+import { POLL_MS } from '../hooks/register'
 
 const HOME = '/test-home'
 const STATE = `${HOME}/.claude/state/askaway-user`
@@ -17,8 +18,6 @@ const PANE_PROPS = {
   scroll: { offset: 0, bodyRows: 40 },
   view: {},
 } as const
-// The poll interval of the pane (register.tsx POLL_MS).
-const POLL_MS = 5000
 // A pane press within this many ms of the last accepted mode change is ignored (register.tsx MODE_PRESS_GUARD_MS).
 const PRESS_GUARD_MS = 700
 

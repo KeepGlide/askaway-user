@@ -13,7 +13,7 @@ Mod (TypeScript), from the repository root:
 claude plugin test plugins/askaway-user
 ```
 
-CLI and hooks (Python 3.12 or newer is the floor; the script prints an error and exits on an older Python; needs `pytest`: `python3 -m pip install pytest`):
+CLI and hooks (Python 3.12 or newer is the floor; started by an older Python, the script restarts itself on a newer one, or prints an error and exits when it finds none; needs `pytest`: `python3 -m pip install pytest`):
 
 ```bash
 cd plugins/askaway-user/scripts && python3 -m pytest tests -q

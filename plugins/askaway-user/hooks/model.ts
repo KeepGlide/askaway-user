@@ -648,7 +648,7 @@ export function groupLabelOf(question: Question | undefined, lang: Lang): string
   return projectLabel(question?.project ?? '', lang) || t(lang, 'status.target.session')
 }
 
-// The key letter of "Other…": the first letter after the last option key, so no option's letter is reused. It is drawn in
+// The key letter of "Other…": the first letter after the highest option key, so no option's letter is reused. It is drawn in
 // upper case, as the options draw theirs ("C · Other…"), and answers to its lower case. Undefined past "z".
 const LETTERS = 'abcdefghijklmnopqrstuvwxyz'
 export const otherLetterOf = (options: readonly QuestionOption[]): string | undefined => {

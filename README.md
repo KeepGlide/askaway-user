@@ -52,7 +52,7 @@
 
 ## 📌 Status
 
-**Stable** (`3.0.0`). AskAway User follows [SemVer](https://semver.org/): from `1.0.0` on, a change that breaks the CLI's JSON contract or the stored question format comes only in a new major version. The changes of each version are in [CHANGELOG.md](CHANGELOG.md).
+**Stable** (`3.2.0`). AskAway User follows [SemVer](https://semver.org/): from `1.0.0` on, a change that breaks the CLI's JSON contract or the stored question format comes only in a new major version. The changes of each version are in [CHANGELOG.md](CHANGELOG.md).
 
 > [!WARNING]
 > The mod API moves between Claude Code releases, so a newer Claude Code can change the panel before AskAway User follows ([Known issues](#-known-issues)).
@@ -126,7 +126,7 @@ Restart Claude Code, or run `/reload-plugins` if your version has it, then run `
 
 ## ⚙️ How it works
 
-AskAway User has two parts that share one state folder. The CLI (`scripts/askaway.py`) files and answers questions, one JSON file per item, and runs the four command hooks of `hooks/command-hooks.json` (`deliver`, `ask-guard`, `pause-guard`, `stamp-asker`). The panel (a mod loaded from `hooks/register.tsx`) polls the folder every 5 seconds (`POLL_MS = 5000` in `hooks/register.tsx`) and writes answers only through the CLI.
+AskAway User has two parts that share one state folder. The CLI (`scripts/askaway.py`) files and answers questions, one JSON file per item, and runs the four command hooks of `hooks/command-hooks.json` (`deliver`, `ask-guard`, `pause-guard`, `stamp-asker`). The panel (a mod loaded from `hooks/register.tsx`) polls the folder every 15 seconds (`POLL_MS = 15_000` in `hooks/register.tsx`) and writes answers only through the CLI.
 
 Components and the file flow:
 
@@ -137,7 +137,7 @@ flowchart LR
     stamp["stamp-asker hook, after Bash"] -->|"writes asker on a new pause"| q
     guard["pause-guard hook, before each tool call"] -->|"reads"| q
     guard -->|"the scanner, and holds the asker"| agent
-    q -->|"poll every 5 s"| panel["Panel: band, toast, tree, one card"]
+    q -->|"poll every 15 s"| panel["Panel: band, toast, tree, one card"]
     panel -->|"mints a one-shot token"| tokens[("panel-tokens/")]
     panel -->|"answer --by panel"| cli
     cli -->|"first writer wins"| a[("a/ answers")]
@@ -162,7 +162,7 @@ sequenceDiagram
     Hooks->>Folder: stamp-asker writes asker
     Agent->>Hooks: next tool call
     Hooks-->>Agent: pause-guard denies it while the pause holds
-    Panel->>Folder: poll every 5 s
+    Panel->>Folder: poll every 15 s
     Panel-->>You: band button and toast
     You->>Panel: pick options, then Submit all
     Panel->>Folder: token in panel-tokens/, then answer --by panel writes a/
@@ -188,21 +188,21 @@ Step by step:
    - **The hold:** while a question of this session that pauses (a `high` one in `auto`, any one in `strict`) waits for delivery to its asker, the asker's tool calls are denied, except one simple `ask`, `status`, `list`, `wait` or `export` call, the tools of `READ_ONLY_TOOLS` (`Read`, `Grep`, `Glob`, the task-list and plan tools) and read-only MCP tools. Every other tool is held, `Skill`, `WebFetch` and `WebSearch` included, and so is a tool that Claude Code adds later until it is listed in `READ_ONLY_TOOLS`. With no pause on file, the hook exits before its heavy imports. A session running `/goal` is not held by a pause, since it cannot stop to wait; the Bash and file guard above still applies.
 5. **Answer.** Picks are shared through `draft.json`. On Submit all or a row's Submit Answer, the pane mints a one-shot token in `panel-tokens/` (32 hex characters, mode 600, valid for 120 s) and runs `answer <id> <key> --by panel --strict` with it in `ASKAWAY_PANEL_TOKEN`. The CLI publishes `a/<id>.json` with an exclusive link, so the first answer wins, and the card stays dimmed until the reply is written.
 6. **Deliver, one copy per recipient.** The `deliver` hook (SessionStart, UserPromptSubmit and PostToolUse) reads and judges every answer first, then claims each due copy with a no-clobber link and prints the English answer line as hook context. The main thread claims `d/<id>.json` (`"recipient": "main"`); a subagent claims only the answers to the questions its own `ask` filed, in `s/<id>.json`, and its pause ends only on that copy or a lapse. An idle session gets its answers from the pane: it writes the `d/` markers (`via: "prompt"`) and submits one prompt per asking session. A script with no session reads its answer with `wait --strict` ([From a script outside Claude Code](#-from-a-script-outside-claude-code)).
-7. **Release.** An unread answer lapses when Claude Desktop has released its session (`session-ended`) or after 7 days (`ttl`). At most once a day, the deliver hook removes closed items older than `ASKAWAY_PRUNE_DAYS` (30 days), and a withdrawn question that holds no pause, whatever the window.
+7. **Release.** An unread answer lapses when Claude Desktop has released its session (`session-ended`) or after 7 days (`ttl`). At most once a day, the deliver hook removes closed items older than `ASKAWAY_PRUNE_DAYS` (2 days) or beyond the newest `ASKAWAY_KEEP_CLOSED` (30), after writing each to the monthly archive, and a withdrawn question that holds no pause, whatever the window.
 
 ## 📋 Prerequisites
 
 - Claude Code 2.1.295 or later, which loads mods and plugin hooks (the hooks file uses `onFailure`, see [hooks](https://code.claude.com/docs/en/hooks)). Tested with Claude Code 2.1.296 (`claude --version`).
-- Python 3.12 or newer as `python3` on your `PATH`, standard library only (the script refuses to run below 3.12: the `sys.version_info` check at the top of `scripts/askaway.py`). Tested with Python 3.12.3.
+- Python 3.12 or newer, standard library only, and a `python3` on your `PATH`. That `python3` may be older, as on macOS: the script then restarts itself on the first `python3.12`, `python3.13` or `python3.14` it finds on `PATH`, then in `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin` (`_newer_python`, `scripts/askaway.py`); one that fails is skipped, one that hangs is waited for. Tested with Python 3.12.
 - No account, service or API key.
 
 | Platform | Status | Notes |
 |---|---|---|
-| Linux | ✅ | Tested with Claude Code 2.1.296 and Python 3.12.3. The shell steps of the install spec were checked here only. |
-| macOS | ⚠️ | The Claude Desktop session folder is `~/Library/Application Support/Claude/claude-code-sessions` since 0.4.0-beta.37, covered by unit tests only (`scripts/tests/test_platform_paths.py`). Since 1.1.3 the panel's state writes use a portable `mv -f` and a stale-lock age per platform; the tests ran on Linux only, and a by-hand check on macOS is pending. |
+| Linux | ✅ | Tested with Claude Code 2.1.296 and Python 3.12.3. The shell steps of the install spec were checked here only, except step 1, also checked on macOS. |
+| macOS | ⚠️ | Both suites passed on an Intel Mac on 2026-12-24, with Claude Code 2.1.358; the panel was not checked by eye there. Apple's `python3` is older than 3.12, so install Python 3.12, 3.13 or 3.14 too. The Claude Desktop session folder is `~/Library/Application Support/Claude/claude-code-sessions`. |
 | Windows | ❌ | Not tested. The code has no Windows path for the Claude Desktop session folder (`DESKTOP_SESSIONS_ROOT` and `desktop_sessions_root`, `scripts/askaway.py`). |
 
-The panel's shell calls use only POSIX or BSD-documented options since 1.1.3 (`mv -f` instead of GNU `mv -fT`; a stale-lock age that no fresh lock matches under GNU or BSD `find -mmin`), and the tests ran on Linux only. The macOS support of 0.4.0-beta.37 covers only the CLI's Claude Desktop session lookup.
+The panel's shell calls use only POSIX or BSD-documented options since 1.1.3 (`mv -f` instead of GNU `mv -fT`; a stale-lock age that no fresh lock matches under GNU or BSD `find -mmin`). The mod tests fake the shell. Both suites passed on an Intel Mac on 2026-12-24.
 
 ## 🚀 Installation
 
@@ -243,12 +243,12 @@ Ground rules:
 - 🔑 No secrets are needed. If a step asks for one, stop and let the user enter it.
 - 🧑 needs the user's OK: steps 3, 4 and 9 change Claude Code's configuration or open its panel.
 - 💸 No step costs money. AskAway User makes no network calls.
-- Platforms: the shell steps were checked on Linux only.
+- Platforms: the shell steps were checked on Linux only, except step 1, also checked on macOS.
 - `${CLAUDE_PLUGIN_ROOT}` is the installed `askaway` plugin folder, the one the hooks and the skill use. In a shell, set it yourself before the commands. Find the folder with `claude plugin list`: the `Read from:` line under `askaway-user@keepglide`. Each command carries its own `ASKAWAY_HOME`, so the test folder never touches the real state folder.
 
 | # | Step | Run | Expect |
 |---|---|---|---|
-| 1 | Check Python 3.12 or newer | `python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))'` | Exit 0. Exit 1 means Python is older than 3.12: stop and report it. |
+| 1 | Check for `python3` and a Python 3.12 or newer | `command -v python3 && (for python in python3 python3.12 python3.13 python3.14; do "$python" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null && exit 0; done; exit 1)` | Exit 0. Any other exit means `python3` is missing, or no Python 3.12 or newer is on `PATH`; unless `python3.12`, `python3.13` or `python3.14` is in `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin` or `~/.local/bin`, stop and report it. |
 | 2 | Check Claude Code | `claude --version` | Prints a version and `(Claude Code)`; exit 0. |
 | 3 | 🧑 Add the marketplace | `claude plugin marketplace add KeepGlide/claude-plugins` | Exit 0; `claude plugin marketplace list` shows `keepglide`. |
 | 4 | 🧑 Install the plugin | `claude plugin install askaway-user@keepglide` | Exit 0; `claude plugin list` shows `askaway-user@keepglide`. |
@@ -345,7 +345,7 @@ The card opens with the title, the Urgency line (coloured by its grade when `urg
 3. **Explanation before the question:** the sections that are set, as plain paragraphs with no headings: the **What it is** text (`what`), then the **The problem** text (`problem`). Then the **AskAway User Details:** block (with the mark), folded by default behind its toggle: **🔁 Analogy** (`analogy`), **💡 Why A** (`why`; the letter is the recommended key), **↩️ Undo** (`undo`), **🛠️ How** (`how`), **🎁 What we gain** (`gains`), **⚖️ What we lose** (`losses`) and **🧭 Context and origin** (`context`) last. The block has no border: it sits on the theme's own user-message fill (`userMessageBackground`), so it follows light, dark and auto themes. Section titles are bold.
 4. **The question:** the question text, in bold. Always present.
 5. **Lead line:** dim, right under the question: what the agent does now and what happens if nobody answers: `On A since 14:05. Pick another option to switch; no answer keeps A.`, or `Paused since 14:05, waiting for your answer.` for a question that pauses (`high` risk in `auto`, any question in `strict`). The time carries the date too, as in `On A since 17/10 14:05`, when the question was asked on an earlier day.
-6. **The options:** each one a full-width button, `A · Label`, with `(Recommended)` after the label of the recommended one. Under it, a line `└ trade-off · fit 88` (the fit is the agent's estimate), then **What happens** (`does`), **Pros** (`pros`) and **Cons** (`cons`), which show at once. The picked option is the filled button; the recommended one is bold until it is picked. The last one is **Other…**, shown with the letter after the last option (`C · Other…` with two options).
+6. **The options:** each one in its own rounded card, the recommended one drawn first and the rest by fit, best first (no fit last); the letters and hotkeys stay as the agent wrote them. In the card, a full-width button, `A · Label`, with `(Recommended)` after the label of the recommended one. Under it, a line `└ trade-off · fit 88` (the fit is the agent's estimate), then **What happens** (`does`), **Pros** (`pros`) and **Cons** (`cons`), which show at once. The picked option is the filled button; the recommended one is bold until it is picked. The last one is **Other…**, shown with the letter after the highest option key (`C · Other…` with two options).
 7. **The nav row:** a separator, then **← Back** (dim on the first question), **Next →** (every question but the last), or on the last question **Submit all (N)** (see step 6 above).
 
 The CLI requires `what`, `problem`, `analogy`, `context`, `why`, `how`, `gains`, `losses`, `urgency`, `undo` and `risk`, and each option's `tradeoff`, `does`, `pros` and `cons`, so every card filed through it carries them all. Names the agent wrote as slash commands or in backticks are drawn in bold. The accent colour is not used for text: the explanation sections sit on the card's own background, with no fill.
@@ -375,7 +375,7 @@ One setting, shared by every session on this machine, says what happens to a new
 ### Hotkeys
 
 - Each option button shows its key letter and answers to it in lower case: `a` picks A, `b` picks B, and so on, on the terminal and on the desktop.
-- **Other…** takes the letter after the last option (`c` with two options, drawn as `C · Other…`).
+- **Other…** takes the letter after the highest option key (`c` with two options, drawn as `C · Other…`).
 - Back and Next take `z` and `x` on the terminal, and `p` and `f` on the desktop; `w` is the spare after them, used when an option already uses those letters. On the terminal the labels show the letter: `← Back (z)` and `Next → (x)`. Submit all has no hotkey: a sent answer cannot be recalled, so no letter sends it. Tab to **Submit all** and press Enter.
 - There is no `e` key: the details toggle is a button on the focus ring, with no hotkey letter. A letter that one of the card's options uses is skipped, and the keys shift to the next free letters of the same list.
 - For dictation, say a nav key by its letter: `p` (Back) or `f` (Next) on the desktop.
@@ -404,7 +404,8 @@ On the desktop, the KeepGlide mark sits beside the counter and beside **Submit a
 | Language | `auto`: the locale. The first set of `LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE` decides; a value that starts with `pt` is Portuguese, anything else English | `/askaway lang pt-BR`, `/askaway lang en` or `/askaway lang auto` |
 | Capture mode | `auto` | `/askaway mode strict`, `auto` or `off`, or the panel's **New questions** block (stored in `mode.json` in the state folder) |
 | Who answered | The panel signs with the name you gave it; the CLI uses `ASKAWAY_WHO` when it holds a name, else the OS user name, else `unknown` | `/askaway who <name>` (panel), environment variable `ASKAWAY_WHO` (CLI). Each answer records it as `who`, and `status`, `list` and `export` show it. The name is **declared**, not verified: anyone who can type a name can sign with it |
-| Prune window | 30 days | Environment variable `ASKAWAY_PRUNE_DAYS`, in whole days; `0` prunes delivered and expired items at once |
+| Prune window | 2 days | Environment variable `ASKAWAY_PRUNE_DAYS`, in whole days; `0` prunes delivered and expired items at once |
+| Closed items kept | 30 | Environment variable `ASKAWAY_KEEP_CLOSED`, or `prune --keep`; older ones go to `archive/` |
 
 ## 🧠 How agents file questions
 
@@ -466,7 +467,7 @@ Every command prints one JSON line, except `export`, which prints its document. 
 | `list [--open or --answered] [--since <when>]` | Lists the questions with their status. `--since` needs `--answered` and keeps the answers given since `<when>`. `--open` marks a question that can no longer be answered with `ended` and `ended_reason` (`chat` when you answered it in the chat, `session` when its session ended). `--table` prints an aligned table. |
 | `wait <id> [--timeout 110] [--strict]` | Polls every 0.5 s until the answer exists, then prints `"status": "answered"` with its key, or `"status": "timeout"` when the seconds run out. `--strict` exits 0 when answered or delivered, 2 on timeout, and 1 on an error or on any other status, such as `expired` or `damaged`; without it, the exit is 0. An unknown id exits 1 either way. |
 | `export [--since <when>] [--format json, jsonl or csv]` | Writes every question with its answer, newest first. `--since` keeps the questions asked since `<when>`. |
-| `prune [--days N] [--dry-run]` | Removes delivered and expired items older than N days. The default is `ASKAWAY_PRUNE_DAYS`, else 30. With `--dry-run`, it prints the ids it would remove (`would_remove_ids`) and removes nothing. Whatever N is, it also removes damaged `q/` files, unreadable answers that have no delivery marker, and orphan answers. It also removes a withdrawn question that holds no pause, with its `w/` marker, whatever N is; a paused one is kept. `--id <id>` removes one open question whose asking session has ended, with its files; `--id <id> --force` also removes one whose session has no end marker. `--strict` exits 1 on a refused `--id`. |
+| `prune [--days N] [--keep K] [--dry-run]` | Removes delivered and expired items older than N days or beyond the K newest, and writes each one to the monthly archive first. The defaults are `ASKAWAY_PRUNE_DAYS`, else 2, and `ASKAWAY_KEEP_CLOSED`, else 30. An item a session still waits for is kept at least 30 days. With `--dry-run`, it prints the ids it would remove (`would_remove_ids`) and removes nothing. Whatever N is, it also removes damaged `q/` files, unreadable answers that have no delivery marker, and orphan answers. It also removes a withdrawn question that holds no pause, with its `w/` marker, whatever N is; a paused one is kept. `--id <id>` removes one open question whose asking session has ended, with its files; `--id <id> --force` also removes one whose session has no end marker. `--strict` exits 1 on a refused `--id`. |
 
 The `damaged` status means the question file does not read as a JSON object; `damaged answer` means the answer file does not read, so the question is answered but its key is unknown. The CSV columns of `export --format csv` are `asked_at`, `project`, `title`, `recommended`, `answered_key`, `label`, `who`, `by`, `answered_at`, `delivered` and `id`.
 
@@ -499,7 +500,8 @@ python3 "<askaway>/scripts/askaway.py" wait <id> --timeout 110 --strict
 ├── draft.json    the wizard's picks, shared by every session of the folder
 ├── cleared.json  the History lines a Clear history hid, shared by every session of the folder
 ├── foreign_check when unread answers of other sessions were last re-checked (its mtime), at most once a minute
-└── last_prune    when the last prune ran (its mtime)
+├── last_prune    when the last prune ran (its mtime)
+└── archive/      what prune removed, one <YYYY-MM>.jsonl per month
 ```
 
 Writes go to a hidden `.<name>.<hex>.tmp` file first and are then renamed into place. An answer is published with an exclusive link, so only the first one written stays. Prune removes the stale `.tmp` files.
@@ -521,7 +523,7 @@ The state folder belongs to one user, and every Claude Code session that runs as
 - **Claude Desktop session records:** every `ask` reads the records `$XDG_CONFIG_HOME/Claude/claude-code-sessions/*/*/local_*.json` (`~/.config` when `XDG_CONFIG_HOME` is unset; on macOS, under `~/Library/Application Support`) to find the Desktop session and family of the asking session.
 - **Claude Desktop release markers:** `deliver` looks for `<session>.desktop-released.json` in any project folder (one scan per deliver run), to close the answers of a session that Claude Desktop has released.
 - **Panel (mod):** reads `q/`, `a/` and `d/`; it writes answers only through the CLI (`answer --by panel`); in the state folder it writes the capture mode (`mode.json`, through the panel's buttons or `/askaway mode`), `draft.json` and `cleared.json` (with a `draft.lock` folder around each draft write), a delivery marker `d/<id>.json` with `via: "prompt"` for each answer it hands to a session, and a file in `panel-tokens/` for each panel token it mints; its store keys are `lang`, `who`, `quiet` and `cleared`.
-- **Prune:** at most once a day, `deliver` removes closed items (delivered or expired) settled more than `ASKAWAY_PRUNE_DAYS` days ago (default 30), a withdrawn question that holds no pause whatever the window, and stale temporary files.
+- **Prune:** at most once a day, `deliver` removes closed items (delivered or expired) settled more than `ASKAWAY_PRUNE_DAYS` days ago (default 2) or beyond the newest `ASKAWAY_KEEP_CLOSED` (default 30), after writing each to `archive/`, a withdrawn question that holds no pause whatever the window, and stale temporary files.
 - **The CLI and the hooks write only inside the state folder.** Each file is written to a temporary file first and then renamed. Nothing is sent over the network, and nothing is written to your projects or transcripts.
 
 ## 🧾 Decisions
@@ -562,11 +564,11 @@ The choices behind AskAway User's behaviour, grouped by area. Each row says what
 | One JSON line per command; a usage error always exits 1; `--strict` is opt-in (1 on a refile or error, 2 on a `wait` timeout). | Exit codes by default | Scripts get one stable reply, and exit codes when they ask for them. | [beta.7](CHANGELOG.md#040-beta7---2026-10-17) |
 | `<cmd> --help` prints a JSON usage line and exits 0. | Top-level help only | Every command explains itself in the same format. | [beta.30](CHANGELOG.md#040-beta30---2026-10-20) |
 | `list` and `status` take `--table`, fitted to 80 columns; JSON stays the default. | JSON only; an unbounded table | A readable view in a terminal. | [beta.30](CHANGELOG.md#040-beta30---2026-10-20), [beta.32](CHANGELOG.md#040-beta32---2026-10-21) |
-| Below Python 3.12, every call, hooks included, prints a JSON error on stderr and exits 0. | A non-zero exit | The owner's choice; the cost is in [Limits](#-limits). | [beta.32](CHANGELOG.md#040-beta32---2026-10-21) |
+| Started below Python 3.12, every call, hooks included, restarts on `python3.12`, `python3.13` or `python3.14`; with none, it prints a JSON error on stderr and exits 0. | A non-zero exit, or a version named in each hook command | macOS ships an older `python3`, and the panel calls `python3` too. Exit 0 is the owner's choice; the cost is in [Limits](#-limits). | [beta.32](CHANGELOG.md#040-beta32---2026-10-21), [3.2.0](CHANGELOG.md#320---2026-12-24) |
 | `export` stays a full audit trail, with no `--redact`. | An opt-in `--redact` | The export is the history kept for an audit. | 2026-10-19 |
 | The CSV export puts a leading apostrophe on cells that start with `=`, `+`, `-`, `@`, a tab or a CR. | Guarding only `=`, `@` and tab | Safer to open in a spreadsheet. | [beta.15](CHANGELOG.md#040-beta15---2026-10-18) |
 | `prune --id <id> --force` is the user's own mode for a question whose session has no end marker; the Bash guard denies it to the agent. | Removal from the Desktop only | A terminal session never writes an end marker. | [beta.30](CHANGELOG.md#040-beta30---2026-10-20) |
-| Retention is 30 days (`ASKAWAY_PRUNE_DAYS`), counted from the closing time, never from the ask. | Counting from the ask | An undelivered item must never be pruned. | [beta.7](CHANGELOG.md#040-beta7---2026-10-17) |
+| Retention is 2 days (`ASKAWAY_PRUNE_DAYS`) and the newest 30 closed items, counted from the closing time, never from the ask. | Counting from the ask | An undelivered item must never be pruned. | [beta.7](CHANGELOG.md#040-beta7---2026-10-17) |
 | Unread answers expire after 7 days; the session that asked gets one `Expired unread` line, and another session's run never closes the lapse. A backward clock step never extends that, a clock jump skips that cycle's cleanup, and no second time reference is kept. | A second time reference | Simple, with its residual documented. | [beta.30](CHANGELOG.md#040-beta30---2026-10-20), [beta.32](CHANGELOG.md#040-beta32---2026-10-21) |
 | Each answer records `who`: `ASKAWAY_WHO`, else the OS user, else `unknown`; the panel asks for the name once; the name is declared, not verified. | A verified identity | A single-user tool, labelled honestly. | [beta.7](CHANGELOG.md#040-beta7---2026-10-17), [beta.11](CHANGELOG.md#040-beta11---2026-10-18) |
 
@@ -703,9 +705,9 @@ What AskAway User does not do or cannot guarantee. The limitations that have a w
 
 **Runtime and platform**
 
-- **Python 3.12 or newer.** Below it, every call and every hook prints a version error on stderr and exits 0, so the pause and the Bash and file guard hold nothing.
+- **Python 3.12 or newer.** With none found (see [Prerequisites](#-prerequisites)), every call and every hook prints a version error on stderr and exits 0, so the pause and the Bash and file guard hold nothing.
 - **Claude Code 2.1.295 or newer.** The pause guard blocks a call on its own timeout or crash only through `"onFailure": "block"`; on an older Claude Code a timed-out or crashed pause guard lets the call through.
-- **POSIX and Linux.** The CLI needs POSIX (`fcntl` locks). Since 1.1.3 the panel's shell calls use POSIX or BSD-documented options, but only Linux has been tested. On macOS only the CLI's Desktop session lookup is covered by tests; Windows is not handled.
+- **POSIX and Linux.** The CLI needs POSIX (`fcntl` locks). Since 1.1.3 the panel's shell calls use POSIX or BSD-documented options. Both suites ran on Linux and on an Intel Mac; the panel was not checked by eye on macOS. Windows is not handled.
 - **Desktop Groups** are read only from the Linux config path or `ASKAWAY_DESKTOP_CONFIG`. The format is the Desktop's private, undocumented one, and a file over 4 MiB keeps the last Groups read.
 
 <details>
@@ -722,9 +724,9 @@ What AskAway User does not do or cannot guarantee. The limitations that have a w
 | Bash guard | 64 levels of nesting; a command over 64K characters is denied |
 | `--table` | 80 columns |
 | Unread-answer TTL | 7 days |
-| Prune | 30 days by default (`ASKAWAY_PRUNE_DAYS`), at most once a day; token files are cleared after a day |
+| Prune | 2 days and the newest 30 closed items by default (`ASKAWAY_PRUNE_DAYS`, `ASKAWAY_KEEP_CLOSED`), at most once a day; removed items are archived; token files are cleared after a day |
 | Panel token | One use, at most 120 s old |
-| Pane | Polls every 5 s; re-checks ended sessions at most every 30 s; 350 ms lock on a repeat of the same move; hands an idle session answers at least 5 s old |
+| Pane | Polls every 15 s; re-checks ended sessions at most every 30 s; 350 ms lock on a repeat of the same move; hands an idle session answers at least 5 s old |
 | Pane process runs | 5 s per file operation; 10 s per CLI run (`list`, `prune`, `answer`); a run that times out shows the failure toast, undims the card and keeps the pick |
 | Card dim from a fade | Ignored after 60 s: an older fade neither dims its card nor refuses a press |
 | `wait` | Polls every 0.5 s; 110 s timeout by default |
@@ -766,6 +768,8 @@ Report a vulnerability privately, not in a public issue. [SECURITY.md](SECURITY.
 | No band button and no toast | No question is open, or this Claude Code version does not load mods | Run `/askaway`. If it is unavailable, check the Claude Code version (see Prerequisites). |
 | The CLI prints `"action": "refile"` with an `error` | The entry is invalid or incomplete, for example a field is missing, `fit` is not an integer 0-100, or there are fewer than two options | Complete the fields named in `error` and file the question again. |
 | The CLI prints `"error": "internal error"` | An internal failure; nothing was filed | Stop if `action` is `pause`; otherwise continue on the recommended option, and report the error text. |
+| The CLI or a hook prints `askaway needs Python 3.12 or newer` | No Python 3.12 or newer runs as `python3`, and none named `python3.12`, `python3.13` or `python3.14` was found | Install one of them on your `PATH` or in one of the folders in [Prerequisites](#-prerequisites). |
+| Every tool call is denied after a wait of about 5 s, with an older `python3` | A `python3.12`, `python3.13` or `python3.14` found first hangs, so the pause guard runs out of time | Run each one with `--version` in a terminal, then repair the one that hangs or take it off your `PATH`. |
 | The panel is in the wrong language | The locale variables say otherwise | Run `/askaway lang en` or `/askaway lang pt-BR`. |
 | An answer never reaches the session | The session has not read it yet, or the answer expired unread after 7 days | Check it with `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/askaway.py" status <id>`; the status line in the panel shows the delivery state. |
 | The CLI prints `"error": "answer refused: ..."` | A `cli` answer to a question of another session, or from a shell with no session id | Answer from the AskAway User panel, or from the session that asked. |
@@ -776,7 +780,7 @@ No open issue carries the `bug` label as of 2026-11-20 (`gh issue list -R KeepGl
 
 - **Windows is not handled.** The Claude Desktop session folder is `$XDG_CONFIG_HOME/Claude/claude-code-sessions` (default `~/.config`) on Linux and `~/Library/Application Support/Claude/claude-code-sessions` on macOS (`desktop_sessions_root`, `scripts/askaway.py`), so on Windows it points at a folder Claude Desktop does not use. It is not tested there. Workaround: none.
 - **Desktop Groups on macOS may need the config path set.** The default config path is `~/.config/Claude/claude_desktop_config.json` on every platform (`desktopConfigPathOf`, `hooks/register.tsx`). If Desktop Groups are missing on macOS, set `ASKAWAY_DESKTOP_CONFIG` to the config file's path. Questions still group by family or project.
-- **The panel on macOS is not checked by hand.** Since 1.1.3 its state writes and stale-lock check use POSIX or BSD-documented options, and the tests fake the shell on Linux. A lock that a window left behind is removed after about one minute on macOS and two minutes on Linux, so draft saves can wait that long; picks stay pending until then. Workaround: none.
+- **The panel on macOS is not checked by hand.** Since 1.1.3 its state writes and stale-lock check use POSIX or BSD-documented options, and the mod tests fake the shell. A lock that a window left behind is removed after about one minute on macOS and two minutes on Linux, so draft saves can wait that long; picks stay pending until then. Workaround: none.
 - **Early access API.** The mod API moves between Claude Code releases, so a newer Claude Code can change the panel before AskAway User follows. Workaround: stay on the tested Claude Code 2.1.296, or roll back to a tagged version ([Pin and roll back](#pin-and-roll-back)).
 - **A script with no session cannot be paused.** Nothing holds such a run, so its script must wait for the answer itself. Workaround: [From a script outside Claude Code](#-from-a-script-outside-claude-code).
 - **The Bash guard is a deterrent.** It denies `askaway.py answer` in an agent's own Bash call, but the panel's CLI call is not a tool call and the hook does not see it. The CLI also trusts `CLAUDE_CODE_SESSION_ID`, and a process of the same user that can write the state folder can mint a panel token ([SECURITY.md](SECURITY.md#known-limits)). Workaround: one login per state folder.
@@ -790,10 +794,10 @@ Found one? [Open an issue](https://github.com/KeepGlide/askaway-user/issues/new)
 
 | Category | Tests |
 |---|---|
-| Mod (TypeScript), `plugins/askaway-user/tests/` | 653 |
-| CLI and hooks (Python), `plugins/askaway-user/scripts/tests/` | 2272 |
+| Mod (TypeScript), `plugins/askaway-user/tests/` | 659 |
+| CLI and hooks (Python), `plugins/askaway-user/scripts/tests/` | 2350 |
 
-The counts come from a run of `claude plugin test plugins/askaway-user` (653 passed) and of `python3 -m pytest tests -q` in `plugins/askaway-user/scripts` (2272 passed), both on 2026-11-28 on the 3.0.0 release tree.
+The counts are the tests of `claude plugin test plugins/askaway-user` (659 passed) and the tests collected by `python3 -m pytest tests --collect-only -q` in `plugins/askaway-user/scripts` (2350; the run passed 2349 and skipped 1), both on 2026-12-24 on the 3.2.0 release tree, on an Intel Mac.
 
 ## 🔧 Development
 
@@ -871,6 +875,8 @@ The changes of each version are in [CHANGELOG.md](CHANGELOG.md), in the [Keep a 
 | 2.4.0 | 2026-11-25 | The run kind for scripts outside Claude Code and its environment detection are removed; a question with no session defaults to `main`, and stored entries of the removed kind stay readable. |
 | 2.4.1 | 2026-11-27 | The guard no longer denies a subagent's script run from a folder kept in a shell variable as a shell answer. |
 | 3.0.0 | 2026-11-28 | Capture mode: `strict`, `auto` (the default) or `off` for new questions, set from the panel or with `/askaway mode`. `off` files nothing and the native question dialog goes through. Away mode is removed: the capture mode is the only switch, and outside `off` every native question goes to the panel. |
+| 3.1.0 | 2026-12-05 | Closed questions leave after 2 days or beyond the newest 30 and go to a monthly archive; the pane polls every 15 s. Published without a CHANGELOG entry at the time. |
+| 3.2.0 | 2026-12-24 | The script restarts on a newer Python when `python3` is older than 3.12, as on macOS; each option is its own card, the recommended one first and the rest by fit; the guard reads `..` both ways. |
 
 ## 🤝 Contributing
 
